@@ -233,7 +233,7 @@ def runtime_part_from_index(part_doc: dict):
 
     分件结构与角色包一致：``{name, urls:[...], bytes, sha256}``。URL 走可信白名单。
     """
-    from .pack_download import Part, RegistryError, _SHA_RE, _trusted_https_url
+    from ..pack_download import Part, RegistryError, _SHA_RE, _trusted_https_url
 
     if not isinstance(part_doc, dict):
         raise RegistryError("运行时包描述必须是对象")
@@ -375,7 +375,7 @@ def download_and_install(part_doc: dict, *,
     ``part_doc``：``{name, urls:[...], bytes, sha256}``。progress 回调收
     ``{"done","total","percent","rate","text"}``。cancel 为 threading.Event。
     """
-    from .pack_download import download_part
+    from ..pack_download import download_part
 
     part = runtime_part_from_index(part_doc)
 

@@ -1,4 +1,4 @@
-﻿# -*- coding: utf-8 -*-
+# -*- coding: utf-8 -*-
 """TeaEggPet 鑷繁鐨勭増鏈彿锛堝澶栫増鏈?/ 鏇存柊妫€娴嬪熀鍑嗭級銆?
 
 涓轰粈涔堣璺?``pet.__version__`` 鍒嗗紑锛?
@@ -15,7 +15,7 @@ from __future__ import annotations
 from . import __version__ as KERNEL_VERSION
 
 PRODUCT_NAME = 'TeaEggPet'
-PRODUCT_VERSION = '1.4.43'
+PRODUCT_VERSION = '1.4.44'
 
 
 

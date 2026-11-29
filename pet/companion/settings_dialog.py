@@ -1313,7 +1313,29 @@ class CompanionSettingsDialog(QDialog):
             pass
         dialog = info.get("dialog") or ""
         if not dialog:
-            self.model_current_label.setText("（还没有可用模型，请下载或指定模型路径）")
+            # 引擎没加载出来。区分「模型其实已在磁盘上」的情况，避免误报「还没有可用模型」。
+            from . import asr as asr_mod
+
+            model_dir = ""
+            try:
+                _vals = {
+                    "companion_whisper_model_path": self.whisper_path.text().strip(),
+                    "companion_whisper_model_size": (self.whisper_size.currentData()
+                                                     or "0.6B"),
+                    "companion_whisper_download_dir": str(
+                        self.store.whisper_models_dir()),
+                }
+                model_dir = asr_mod.resolve_model_dir(
+                    lambda k, d=None: _vals.get(k, d)) or ""
+            except Exception:  # noqa: BLE001
+                model_dir = ""
+            if model_dir:
+                self.model_current_label.setText(
+                    f"（模型已就绪：{model_dir}，但语音引擎尚未加载——"
+                    "请先在下方「语音运行时」点「下载语音运行时」，装好并保存后生效）")
+            else:
+                self.model_current_label.setText(
+                    "（还没有可用模型，请下载或指定模型路径）")
             return
         self.model_current_label.setText(f"语音识别：{dialog}")
 
