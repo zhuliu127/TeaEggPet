@@ -200,13 +200,14 @@ class _FlipLayer(QWidget):
     位移过程中始终 1:1 落在自己的几何范围内，绝不会「一翻页整页先缩小」。
     """
 
-    def __init__(self, parent: QWidget) -> None:
+    def __init__(self, parent: QWidget, radius: float = 16.0) -> None:
         super().__init__(parent)
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
         self.setAttribute(Qt.WidgetAttribute.WA_NoSystemBackground, True)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self._pix: QPixmap | None = None
+        self._radius = radius
 
     def set_snapshot(self, pix: QPixmap | None) -> None:
         self._pix = pix
@@ -216,13 +217,29 @@ class _FlipLayer(QWidget):
         self._pix = None
         self.update()
 
+    def _rounded_region(self) -> QRegion:
+        """按控件逻辑尺寸生成圆角遮罩区域（硬裁剪，保证四角真透明）。"""
+        r = self._radius
+        rect = QRectF(self.rect()).adjusted(0.0, 0.0, 0.0, 0.0)
+        path = QPainterPath()
+        path.addRoundedRect(rect, r, r)
+        return QRegion(path.toFillPolygon().toPolygon())
+
+    def resizeEvent(self, event):  # noqa: N802
+        super().resizeEvent(event)
+        # 圆角硬遮罩：窗口层透明背景 + 遮罩，四角绝不会露出直角
+        self.setMask(self._rounded_region())
+
     def paintEvent(self, event):  # noqa: N802
         if self._pix is None or self._pix.isNull():
             return
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
-        # 位图逻辑尺寸 == 控件逻辑尺寸，这里按 rect 铺满，1:1（不缩放）
+        # 再叠一层圆角 clip（双保险）；位图逻辑尺寸 == 控件逻辑尺寸，1:1 铺满
+        path = QPainterPath()
+        path.addRoundedRect(QRectF(self.rect()), self._radius, self._radius)
+        painter.setClipPath(path, Qt.ClipOperation.ReplaceClip)
         painter.drawPixmap(self.rect(), self._pix)
         painter.end()
 
@@ -351,10 +368,10 @@ class DiaryBookWindow(QWidget):
         self._sticker_overlay.raise_()
 
         # —— 翻页动效用的两个整页快照层（旧页滑出 + 新页滑入）——
-        self._flip_layer = _FlipLayer(card)
+        self._flip_layer = _FlipLayer(card, _PaperCard._RADIUS)
         self._flip_layer.setGeometry(0, 0, width, height)
         self._flip_layer.hide()
-        self._flip_layer_in = _FlipLayer(card)
+        self._flip_layer_in = _FlipLayer(card, _PaperCard._RADIUS)
         self._flip_layer_in.setGeometry(0, 0, width, height)
         self._flip_layer_in.hide()
         self._flip_anim: QParallelAnimationGroup | None = None
