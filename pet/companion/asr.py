@@ -306,7 +306,16 @@ def load_engine(model_path: str, *, device: str = "cpu", compute_type: str = "in
                 return _v
 
         _stub_nagisa_if_needed()
-        from qwen_asr import Qwen3ASRModel  # type: ignore
+        # 本体 slim：torch/transformers/qwen_asr 不随包，需先下载「语音运行时包」。
+        # 缺依赖时给出可操作的明确错误（设置页有「下载语音运行时」按钮）。
+        try:
+            from qwen_asr import Qwen3ASRModel  # type: ignore
+        except ModuleNotFoundError as exc:
+            missing = str(exc)
+            raise RuntimeError(
+                "语音运行时还没装好（缺少 %s）。请到「设置 → 语音助手」点"
+                "「下载语音运行时」，装好后重新应用。" % missing
+            ) from exc
 
         def _make(dev: str):
             torch = _torch()

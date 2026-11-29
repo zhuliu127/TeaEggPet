@@ -31,6 +31,16 @@ from pet.runtime_cleanup import mark_frozen_runtime_dir
 # 的 _MEIPASS 是安装目录里的 _internal，这里不会写任何东西。
 mark_frozen_runtime_dir()
 
+# 语音运行时按需下载：若用户已下载过「语音运行时包」，把它的 site-packages 提前
+# 注入 sys.path，这样后面的 `import torch / transformers / qwen_asr` 才能找到。
+# 必须在 import pet.app（及其后续可能的语音模块导入）之前做。失败不影响启动。
+try:
+    from pet.companion import runtime_pack as _runtime_pack
+
+    _runtime_pack.ensure_on_path()
+except Exception:  # noqa: BLE001
+    pass
+
 if "--uninstall-cleanup" in sys.argv:
     # 卸载清理同样必须在 import pet.app 之前分流：否则参数会当成普通启动
     #（拉起素材库/ffmpeg/托盘），清理根本不执行。入口只透传退出码。

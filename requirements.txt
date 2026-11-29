@@ -112,3 +112,9 @@ accelerate>=1.0
 # qwen-asr 的 transformers 后端经由 nagisa 做分词；nagisa 的扁平子模块
 # (prepro/model/mecab_system_eval) 需配合 pyi_rth_nagisa.py 运行时钩子。
 nagisa>=0.2.11
+
+# 语音对话的录音与中文简繁归一（pet/companion/voice_assistant.py 直接 import；
+# settings_dialog.py 也 import sounddevice 做设备枚举）。sounddevice 是 PortAudio
+# 的 Python 绑定，运行时打包带上 _sounddevice_data/libportaudio 二进制即可。
+sounddevice>=0.4.6
+zhconv>=1.4

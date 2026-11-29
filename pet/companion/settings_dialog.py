@@ -1008,6 +1008,39 @@ class CompanionSettingsDialog(QDialog):
         self.whisper_local_list.activated.connect(self._use_scanned_whisper)
         form.addRow("已有模型", self.whisper_local_list)
 
+        # ---- 语音运行时（torch/transformers/qwen_asr 重依赖，按需下载）----
+        sep2 = QFrame()
+        sep2.setFrameShape(QFrame.Shape.HLine)
+        form.addRow(sep2)
+        row = QHBoxLayout()
+        self.runtime_status_label = QLabel("")
+        self.runtime_status_label.setWordWrap(True)
+        self.runtime_download_btn = QPushButton("下载语音运行时")
+        self.runtime_download_btn.setToolTip(
+            "语音识别引擎（torch/transformers 等，约 300MB）不随本体打包，点击从国内镜像"
+            "下载一次即可。装好后重启程序或点「应用并重启监听」生效。")
+        self.runtime_download_btn.clicked.connect(self._download_runtime_pack)
+        row.addWidget(self.runtime_status_label, 1)
+        row.addWidget(self.runtime_download_btn)
+        form.addRow("语音运行时", self._wrap(row))
+
+        self.runtime_progress = QProgressBar()
+        self.runtime_progress.setRange(0, 100)
+        self.runtime_progress.setValue(0)
+        self.runtime_progress.setTextVisible(True)
+        self.runtime_progress.setFormat("%p%")
+        self.runtime_progress.setVisible(False)
+        self.runtime_progress_label = QLabel("")
+        self.runtime_progress_label.setWordWrap(True)
+        self.runtime_progress_label.setVisible(False)
+        rprog_col = QVBoxLayout()
+        rprog_col.setContentsMargins(0, 0, 0, 0)
+        rprog_col.setSpacing(2)
+        rprog_col.addWidget(self.runtime_progress)
+        rprog_col.addWidget(self.runtime_progress_label)
+        form.addRow("运行时下载", self._wrap(rprog_col))
+        self._refresh_runtime_status()
+
         row = QHBoxLayout()
         self.whisper_device = QComboBox()
         self.whisper_device.addItem("CPU（推荐，稳定）", "cpu")
@@ -1177,6 +1210,74 @@ class CompanionSettingsDialog(QDialog):
             self.voice_status.setText(f"下载失败：{msg}")
 
         self._run_task(run, ok, self.whisper_download_btn, bad)
+
+    def _refresh_runtime_status(self) -> None:
+        try:
+            from . import runtime_pack as rp
+        except Exception:  # noqa: BLE001
+            return
+        try:
+            if rp.is_installed():
+                self.runtime_status_label.setText("✅ 已安装（语音识别可直接用）")
+                self.runtime_status_label.setStyleSheet("color:#2e9e4f;")
+                if hasattr(self, "runtime_download_btn"):
+                    self.runtime_download_btn.setText("重新下载")
+            else:
+                spec = rp.runtime_download_spec()
+                if spec is None:
+                    self.runtime_status_label.setText(
+                        "⚠ 未安装。当前版本暂无运行时包下载地址，请用源码环境或等待更新。")
+                    self.runtime_status_label.setStyleSheet("color:#c0392b;")
+                else:
+                    self.runtime_status_label.setText(
+                        "⚠ 未安装。首次用语音识别需先下载运行时（约 300MB，一次即可）。")
+                    self.runtime_status_label.setStyleSheet("color:#c0392b;")
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _download_runtime_pack(self) -> None:
+        from . import runtime_pack as rp
+
+        spec = rp.runtime_download_spec()
+        if spec is None:
+            self.voice_status.setText("当前版本没有可用的语音运行时下载地址")
+            return
+        self.runtime_download_btn.setEnabled(False)
+        self.runtime_progress.setValue(0)
+        self.runtime_progress.setVisible(True)
+        self.runtime_progress_label.setVisible(True)
+        self.runtime_progress_label.setText("准备下载语音运行时…")
+        self.voice_status.setText("开始下载语音运行时…")
+
+        def run():
+            bridge = self._bridge
+
+            def _report(payload):
+                def _apply(p=payload):
+                    pct = p.get("percent")
+                    if pct is not None:
+                        self.runtime_progress.setValue(int(round(float(pct))))
+                    txt = p.get("text") or p.get("msg")
+                    if txt:
+                        self.runtime_progress_label.setText(str(txt))
+                        self.voice_status.setText(str(txt))
+                bridge.post(_apply)
+
+            return rp.download_and_install(spec, on_progress=_report)
+
+        def ok(path):
+            self.runtime_download_btn.setEnabled(True)
+            self.runtime_progress.setValue(100)
+            self.runtime_progress_label.setText("安装完成。请点「应用并重启监听」或重启程序生效。")
+            self.voice_status.setText(f"语音运行时装好：{path}")
+            self._refresh_runtime_status()
+
+        def bad(msg):
+            self.runtime_download_btn.setEnabled(True)
+            self.runtime_progress_label.setText(f"下载失败：{msg}")
+            self.voice_status.setText(f"运行时下载失败：{msg}")
+
+        self._run_task(run, ok, self.runtime_download_btn, bad)
 
     def _restart_voice_assistant(self) -> None:
         # 先把当前表单值落库，再重载（不然重启还是旧配置）
