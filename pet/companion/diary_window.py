@@ -192,12 +192,44 @@ class _StickerOverlay(QWidget):
         painter.end()
 
 
+class _FlipHost(QWidget):
+    """翻页用的圆角剪裁容器（透明、不吃鼠标事件）。
+
+    关键点：给**容器自己** ``setMask`` 成圆角后，Qt 会把它的**所有子控件**
+    （两层整页快照）也一并按这个圆角剪裁。快照层在容器内左右滑动时，无论滑到
+    哪一帧，超出圆角的部分都会被裁掉 —— 这样翻页全程四角都稳稳是圆的，不会
+    因为子控件滑到边缘而露出直角。
+
+    容器本身不画任何东西，只负责「剪成圆角」。
+    """
+
+    def __init__(self, parent: QWidget, radius: float = 16.0) -> None:
+        super().__init__(parent)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        self.setAttribute(Qt.WidgetAttribute.WA_NoSystemBackground, True)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self._radius = radius
+
+    def _rounded_region(self) -> QRegion:
+        r = self._radius
+        path = QPainterPath()
+        path.addRoundedRect(QRectF(self.rect()), r, r)
+        return QRegion(path.toFillPolygon().toPolygon())
+
+    def resizeEvent(self, event):  # noqa: N802
+        super().resizeEvent(event)
+        # 自身的圆角遮罩会连带裁剪所有子控件（两层快照），四角永远圆
+        self.setMask(self._rounded_region())
+
+
 class _FlipLayer(QWidget):
     """翻页用的一层整页快照（透明、不吃鼠标事件）。
 
-    自己 ``paintEvent`` 把快照按**控件 rect 等比铺满**画出来，不依赖
+    自己 ``paintEvent`` 把快照按**控件 rect 1:1 铺满**画出来，不依赖
     ``QLabel.setScaledContents``。这样无论快照位图的 dpr / 尺寸如何，它在翻页
     位移过程中始终 1:1 落在自己的几何范围内，绝不会「一翻页整页先缩小」。
+    圆角由父级 ``_FlipHost`` 的遮罩统一裁剪，这里只管把整页画好。
     """
 
     def __init__(self, parent: QWidget, radius: float = 16.0) -> None:
@@ -217,29 +249,13 @@ class _FlipLayer(QWidget):
         self._pix = None
         self.update()
 
-    def _rounded_region(self) -> QRegion:
-        """按控件逻辑尺寸生成圆角遮罩区域（硬裁剪，保证四角真透明）。"""
-        r = self._radius
-        rect = QRectF(self.rect()).adjusted(0.0, 0.0, 0.0, 0.0)
-        path = QPainterPath()
-        path.addRoundedRect(rect, r, r)
-        return QRegion(path.toFillPolygon().toPolygon())
-
-    def resizeEvent(self, event):  # noqa: N802
-        super().resizeEvent(event)
-        # 圆角硬遮罩：窗口层透明背景 + 遮罩，四角绝不会露出直角
-        self.setMask(self._rounded_region())
-
     def paintEvent(self, event):  # noqa: N802
         if self._pix is None or self._pix.isNull():
             return
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
-        # 再叠一层圆角 clip（双保险）；位图逻辑尺寸 == 控件逻辑尺寸，1:1 铺满
-        path = QPainterPath()
-        path.addRoundedRect(QRectF(self.rect()), self._radius, self._radius)
-        painter.setClipPath(path, Qt.ClipOperation.ReplaceClip)
+        # 位图逻辑尺寸 == 控件逻辑尺寸，1:1 铺满；圆角交给父级 _FlipHost 遮罩裁剪
         painter.drawPixmap(self.rect(), self._pix)
         painter.end()
 
@@ -367,11 +383,15 @@ class DiaryBookWindow(QWidget):
         self._sticker_overlay.setGeometry(card.rect())
         self._sticker_overlay.raise_()
 
-        # —— 翻页动效用的两个整页快照层（旧页滑出 + 新页滑入）——
-        self._flip_layer = _FlipLayer(card, _PaperCard._RADIUS)
+        # —— 翻页动效：一个圆角剪裁容器，内放两层整页快照（旧页滑出 + 新页滑入）——
+        # 容器自己 setMask 成圆角，会把内部两层快照一起裁成圆角，翻页全程四角圆。
+        self._flip_host = _FlipHost(card, _PaperCard._RADIUS)
+        self._flip_host.setGeometry(0, 0, width, height)
+        self._flip_host.hide()
+        self._flip_layer = _FlipLayer(self._flip_host, _PaperCard._RADIUS)
         self._flip_layer.setGeometry(0, 0, width, height)
         self._flip_layer.hide()
-        self._flip_layer_in = _FlipLayer(card, _PaperCard._RADIUS)
+        self._flip_layer_in = _FlipLayer(self._flip_host, _PaperCard._RADIUS)
         self._flip_layer_in.setGeometry(0, 0, width, height)
         self._flip_layer_in.hide()
         self._flip_anim: QParallelAnimationGroup | None = None
@@ -476,10 +496,11 @@ class DiaryBookWindow(QWidget):
         """
         if new_index == self._index:
             return
-        # 抓旧页前先确保快照层是隐藏的（避免把上一次的残影截进去）
+        # 抓旧页前先确保快照层/容器是隐藏的（避免把上一次的残影截进去）
         self._flip_layer.hide()
         self._flip_layer_in.hide()
-        card = self._flip_layer.parentWidget()
+        self._flip_host.hide()
+        card = self._sticker_overlay.parentWidget()  # 真正的纸面卡片
         if card is None:
             self._index = new_index
             self._render()
@@ -489,11 +510,11 @@ class DiaryBookWindow(QWidget):
         # 2) 渲染新页并截新页整页
         self._index = new_index
         self._render()
-        card = self._flip_layer.parentWidget()  # 重新取（render 不会重建 card）
+        card = self._sticker_overlay.parentWidget()  # 重新取（render 不会重建 card）
         new_pix = (
             self._grab_rounded(card, _PaperCard._RADIUS) if card is not None else None
         )
-        if old_pix.isNull():
+        if old_pix.isNull() or card is None:
             return
         self._play_flip(old_pix, new_pix, card, direction)
 
@@ -504,6 +525,11 @@ class DiaryBookWindow(QWidget):
 
         old_layer = self._flip_layer
         new_layer = self._flip_layer_in
+        # 圆角容器铺满卡片并浮到最上层（它自己的遮罩会把两层快照裁成圆角）
+        host = self._flip_host
+        host.setGeometry(0, 0, w, h)
+        host.show()
+        host.raise_()
         if new_pix is not None and not new_pix.isNull():
             old_layer.setGeometry(0, 0, w, h)
             old_layer.set_snapshot(old_pix)
@@ -549,6 +575,7 @@ class DiaryBookWindow(QWidget):
                     new_layer.hide()
                     new_layer.clear_snapshot()
                     new_layer.move(0, 0)
+                    host.hide()
                 except Exception:  # noqa: BLE001
                     pass
                 self._flip_anim = None
@@ -559,6 +586,9 @@ class DiaryBookWindow(QWidget):
             return
 
         # 新页快照拿不到：退化成「旧页滑出 + 淡出」
+        host.setGeometry(0, 0, w, h)
+        host.show()
+        host.raise_()
         old_layer.setGeometry(0, 0, w, h)
         old_layer.set_snapshot(old_pix)
         old_layer.move(0, 0)
@@ -586,6 +616,7 @@ class DiaryBookWindow(QWidget):
                 old_layer.clear_snapshot()
                 old_layer.move(0, 0)
                 old_layer.setGraphicsEffect(None)
+                host.hide()
             except Exception:  # noqa: BLE001
                 pass
             self._flip_anim = None
