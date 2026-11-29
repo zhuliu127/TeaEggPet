@@ -192,6 +192,41 @@ class _StickerOverlay(QWidget):
         painter.end()
 
 
+class _FlipLayer(QWidget):
+    """翻页用的一层整页快照（透明、不吃鼠标事件）。
+
+    自己 ``paintEvent`` 把快照按**控件 rect 等比铺满**画出来，不依赖
+    ``QLabel.setScaledContents``。这样无论快照位图的 dpr / 尺寸如何，它在翻页
+    位移过程中始终 1:1 落在自己的几何范围内，绝不会「一翻页整页先缩小」。
+    """
+
+    def __init__(self, parent: QWidget) -> None:
+        super().__init__(parent)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        self.setAttribute(Qt.WidgetAttribute.WA_NoSystemBackground, True)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self._pix: QPixmap | None = None
+
+    def set_snapshot(self, pix: QPixmap | None) -> None:
+        self._pix = pix
+        self.update()
+
+    def clear_snapshot(self) -> None:
+        self._pix = None
+        self.update()
+
+    def paintEvent(self, event):  # noqa: N802
+        if self._pix is None or self._pix.isNull():
+            return
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+        # 位图逻辑尺寸 == 控件逻辑尺寸，这里按 rect 铺满，1:1（不缩放）
+        painter.drawPixmap(self.rect(), self._pix)
+        painter.end()
+
+
 def _pretty_date(key: str) -> str:
     """2026-11-29 → 2026年11月29日 周六。解析不了就原样返回。"""
     try:
@@ -316,13 +351,11 @@ class DiaryBookWindow(QWidget):
         self._sticker_overlay.raise_()
 
         # —— 翻页动效用的两个整页快照层（旧页滑出 + 新页滑入）——
-        self._flip_layer = QLabel(card)
-        self._flip_layer.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
-        self._flip_layer.setStyleSheet("background: transparent;")
+        self._flip_layer = _FlipLayer(card)
+        self._flip_layer.setGeometry(0, 0, width, height)
         self._flip_layer.hide()
-        self._flip_layer_in = QLabel(card)
-        self._flip_layer_in.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
-        self._flip_layer_in.setStyleSheet("background: transparent;")
+        self._flip_layer_in = _FlipLayer(card)
+        self._flip_layer_in.setGeometry(0, 0, width, height)
         self._flip_layer_in.hide()
         self._flip_anim: QParallelAnimationGroup | None = None
 
@@ -388,38 +421,34 @@ class DiaryBookWindow(QWidget):
     def _grab_rounded(self, card: QWidget, radius: float) -> QPixmap:
         """给卡片拍一张整页快照，并把四角裁成圆角（与纸面圆角一致）。
 
-        直接 ``card.grab()`` 得到的是矩形位图，翻页时四角会露出 90°。这里在
-        透明的目标位图上用圆角 ``QPainterPath`` 裁剪后画上去，翻页过程中四角
-        就是圆角。
+        直接 ``card.grab()`` 得到的是矩形位图，翻页时四角会露出 90°。
 
-        注意：全程用**设备像素**坐标做裁剪（不引入 devicePixelRatio 换算），
-        否则 HiDPI 下把逻辑坐标的圆角路径与设备像素的位图混用，裁剪范围会跑偏、
-        四角裁不圆。位图本身仍带上原 dpr，逻辑尺寸不变。
+        关键：输出的位图统一把 ``devicePixelRatio`` 归一为 **1.0**（逻辑像素尺寸）。
+        Qt 在 HiDPI 下 ``grab()`` 会得到设备像素位图并带 dpr>1，如果把它塞进靠
+        ``setScaledContents`` 拉伸的 QLabel，dpr 与控件尺寸会互相打架，快照会被
+        「缩小」到角落里 —— 这正是翻页一开始整页突然变小的原因。这里把位图直接
+        画成逻辑尺寸、dpr=1，之后无论怎么移动/绘制都是 1:1，不会再缩放。
         """
         src = card.grab()
         if src.isNull():
             return src
         dpr = src.devicePixelRatio() or 1.0
-        w, h = src.width(), src.height()  # 设备像素
-        out = QPixmap(w, h)
+        lw = max(1, int(round(card.width())))    # 逻辑宽
+        lh = max(1, int(round(card.height())))   # 逻辑高
+        out = QPixmap(lw, lh)
         out.fill(Qt.GlobalColor.transparent)
         painter = QPainter(out)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
         path = QPainterPath()
-        r = radius * dpr  # 圆角半径同样换算到设备像素
-        path.addRoundedRect(QRectF(0, 0, w, h), r, r)
+        r = radius
+        path.addRoundedRect(QRectF(0, 0, lw, lh), r, r)
         painter.setClipPath(path, Qt.ClipOperation.ReplaceClip)
-        painter.drawPixmap(0, 0, src)
+        # 把设备像素位图缩放到逻辑尺寸画上去（不同 dpr 下都得到同样的整页）
+        painter.drawPixmap(0, 0, lw, lh, src)
         painter.end()
-        out.setDevicePixelRatio(dpr)
+        out.setDevicePixelRatio(1.0)
         return out
-
-    def _rounded_mask(self, w: int, h: int, radius: float) -> QRegion:
-        """硬裁剪用的圆角区域（逻辑像素），给翻页快照层做 setMask。"""
-        path = QPainterPath()
-        path.addRoundedRect(QRectF(0, 0, w, h), radius, radius)
-        return QRegion(path.toFillPolygon().toPolygon())
 
     def _turn(self, new_index: int, *, direction: int) -> None:
         """翻到 new_index；整页像电子书那样横向滑动切换。
@@ -460,16 +489,13 @@ class DiaryBookWindow(QWidget):
         new_layer = self._flip_layer_in
         if new_pix is not None and not new_pix.isNull():
             old_layer.setGeometry(0, 0, w, h)
-            old_layer.setPixmap(old_pix)
-            old_layer.setScaledContents(True)
-            old_layer.setMask(self._rounded_mask(w, h, _PaperCard._RADIUS))
+            old_layer.set_snapshot(old_pix)
+            old_layer.move(0, 0)
             old_layer.show()
             old_layer.raise_()
 
             new_layer.setGeometry(0, 0, w, h)
-            new_layer.setPixmap(new_pix)
-            new_layer.setScaledContents(True)
-            new_layer.setMask(self._rounded_mask(w, h, _PaperCard._RADIUS))
+            new_layer.set_snapshot(new_pix)
             # 新页先停在另一侧（与滑动方向相反）
             start_in = -dist if direction > 0 else dist
             new_layer.move(start_in, 0)
@@ -477,7 +503,7 @@ class DiaryBookWindow(QWidget):
             new_layer.raise_()
             old_layer.raise_()  # 旧页在最上
 
-            # 旧页滑出：d后翻(+1)→ 向左滑(-dist)；前翻(-1)→ 向右滑(+dist)
+            # 旧页滑出：后翻(+1)→ 向左滑(-dist)；前翻(-1)→ 向右滑(+dist)
             old_end_x = -dist if direction > 0 else dist
             # 新页从反侧滑入到 0
             new_start_x = dist if direction > 0 else -dist
@@ -501,10 +527,10 @@ class DiaryBookWindow(QWidget):
             def _done():
                 try:
                     old_layer.hide()
-                    old_layer.clear()
+                    old_layer.clear_snapshot()
                     old_layer.move(0, 0)
                     new_layer.hide()
-                    new_layer.clear()
+                    new_layer.clear_snapshot()
                     new_layer.move(0, 0)
                 except Exception:  # noqa: BLE001
                     pass
@@ -517,9 +543,8 @@ class DiaryBookWindow(QWidget):
 
         # 新页快照拿不到：退化成「旧页滑出 + 淡出」
         old_layer.setGeometry(0, 0, w, h)
-        old_layer.setPixmap(old_pix)
-        old_layer.setScaledContents(True)
-        old_layer.setMask(self._rounded_mask(w, h, _PaperCard._RADIUS))
+        old_layer.set_snapshot(old_pix)
+        old_layer.move(0, 0)
         old_layer.show()
         old_layer.raise_()
         eff = QGraphicsOpacityEffect(old_layer)
@@ -541,8 +566,9 @@ class DiaryBookWindow(QWidget):
         def _done2():
             try:
                 old_layer.hide()
-                old_layer.clear()
+                old_layer.clear_snapshot()
                 old_layer.move(0, 0)
+                old_layer.setGraphicsEffect(None)
             except Exception:  # noqa: BLE001
                 pass
             self._flip_anim = None
