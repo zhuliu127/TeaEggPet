@@ -426,6 +426,87 @@ def _show_startup_error(title: str, message: str) -> None:
     QMessageBox.critical(None, title, message)
 
 
+def _ensure_default_character_at_startup(config) -> None:
+    """精简版（不内置角色动画）首次启动自举默认角色素材。
+
+    仅当默认角色素材缺失时才动作：弹一个不可取消的进度对话框，后台线程下载
+    安装整套分件，装好自动关闭；失败/取消则弹友好提示，引导去「设置→角色与
+    素材」手动下载。已有素材时是极快的纯本地探测（几十毫秒封顶）。
+    """
+    from . import catalog as _catalog
+    from . import character_bootstrap as _cboot
+
+    character_id = str(config.get('character', _catalog.DEFAULT_CHARACTER))
+    try:
+        if _cboot.default_character_ready(character_id):
+            return
+    except Exception:  # noqa: BLE001 - 探测异常按"就绪"处理，交后续启动自然报错
+        return
+
+    logging.info("默认角色 %s 素材缺失，开始自动下载角色包", character_id)
+
+    from PySide6.QtCore import Qt
+    from PySide6.QtWidgets import QProgressDialog
+
+    dlg = QProgressDialog(
+        f"首次启动需要下载角色素材（约 1.4GB，走国内镜像）……\n正在准备…",
+        "", 0, 1000, None)
+    dlg.setWindowTitle("正在准备角色素材")
+    dlg.setWindowModality(Qt.WindowModality.ApplicationModal)
+    dlg.setCancelButton(None)  # 不让误点取消中断首装
+    dlg.setMinimumWidth(460)
+    dlg.setAutoClose(False)
+    dlg.setAutoReset(False)
+    dlg.setValue(0)
+    dlg.show()
+
+    state = {"cancel": False}
+
+    from PySide6.QtWidgets import QApplication
+
+    def _on_progress(done: int, total: int, text: str) -> None:
+        try:
+            percent = int(done * 1000 / max(1, total))
+            dlg.setValue(max(0, min(1000, percent)))
+            dlg.setLabelText(f"首次启动需要下载角色素材（约 1.4GB，走国内镜像）……\n{text}")
+            _app = QApplication.instance()
+            if _app is not None:
+                _app.processEvents()
+        except RuntimeError:
+            pass
+
+    ok_box = {"ok": False}
+
+    def _work() -> None:
+        try:
+            ok_box["ok"] = _cboot.ensure_default_character(
+                character_id, on_progress=_on_progress, cancel=lambda: state["cancel"])
+        except Exception:  # noqa: BLE001
+            logging.exception("自动下载角色素材失败")
+            ok_box["ok"] = False
+
+    import threading
+    t = threading.Thread(target=_work, daemon=True, name="character-bootstrap")
+    t.start()
+    # 模态等待：边跑事件循环边等下载线程结束
+    while t.is_alive():
+        _app = QApplication.instance()
+        if _app is not None:
+            _app.processEvents()
+        t.join(timeout=0.1)
+    try:
+        dlg.close()
+    except RuntimeError:
+        pass
+
+    if not ok_box["ok"]:
+        _show_startup_error(
+            "角色素材未就绪",
+            "首次启动需要下载角色素材，但这次没有成功（可能是网络中断）。\n\n"
+            "请打开「设置 → 角色与素材」点「下载」重试，装好后重启应用即可。")
+
+
+
 def _cleanup_stale_runtime_dirs() -> None:
     """清理 PyInstaller onefile 遗留的 ``_MEI*`` 临时目录。
 
@@ -5615,6 +5696,14 @@ def main(argv: list[str] | None = None, enable_chat: bool = True) -> int:
         stale_removed = autostart_mod.cleanup_stale_entries()
         if stale_removed:
             logging.info("已清理 %d 个指向不存在路径的开机自启项", stale_removed)
+
+        # 首次启动自举默认角色素材（精简版不内置角色动画，全新安装时本地没有
+        # 任何角色包会直接崩在 FileNotFoundError）。缺素材则拉起一个进度对话框
+        # 自动下载安装，装好再继续；用户点取消/失败时降级提示并可进设置手动下。
+        try:
+            _ensure_default_character_at_startup(config)
+        except Exception:  # noqa: BLE001 - 自举失败不应阻止进入主界面
+            logging.exception("默认角色素材自举流程异常（继续启动）")
 
         controller = AppShell(app, config, enable_chat=enable_chat, slot_id=slot_id,
                               spawn_offset=_read_spawn_offset_env(), overlay_gate=overlay_gate)
