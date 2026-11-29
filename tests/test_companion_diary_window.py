@@ -137,8 +137,10 @@ class DiaryBookFlipAnimTest(unittest.TestCase):
             w.show()
             self.app.processEvents()
             w._go_next()
-            # 动效层应被显示（截图滑走）或在结束后被隐藏；此处断言动效对象已建立
+            # 动效对象已建立（整页旧快照滑出 + 新快照滑入）
             self.assertIsNotNone(w._flip_anim)
+            # 整页翻页会用到「新页滑入」层
+            self.assertTrue(w._flip_layer_in.isVisible())
         finally:
             w.close()
 

@@ -314,13 +314,16 @@ class DiaryBookWindow(QWidget):
         self._sticker_overlay.setGeometry(card.rect())
         self._sticker_overlay.raise_()
 
-        # —— 翻页动效用的临时层（截图 + 滑动淡出）——
+        # —— 翻页动效用的两个整页快照层（旧页滑出 + 新页滑入）——
         self._flip_layer = QLabel(card)
         self._flip_layer.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
         self._flip_layer.setStyleSheet("background: transparent;")
         self._flip_layer.hide()
+        self._flip_layer_in = QLabel(card)
+        self._flip_layer_in.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        self._flip_layer_in.setStyleSheet("background: transparent;")
+        self._flip_layer_in.hide()
         self._flip_anim: QParallelAnimationGroup | None = None
-        self._flip_label_opacity: QGraphicsOpacityEffect | None = None
 
         self.adjustSize()
         self._render()
@@ -382,67 +385,127 @@ class DiaryBookWindow(QWidget):
             self._turn(self._index + 1, direction=1)
 
     def _turn(self, new_index: int, *, direction: int) -> None:
-        """翻到 new_index；带一段「旧页滑走 + 淡出」的翻页动效。
+        """翻到 new_index；整页像电子书那样横向滑动切换。
 
-        direction: -1 = 往前翻(旧页向右滑走)，+1 = 往后翻(旧页向左滑走)。
-        动效期间用当前页的截图盖在正文区上滑走，底下已经是新页内容。
+        direction: -1 = 往前翻(旧页向右滑出、新页从左滑入)，+1 = 往后翻(反向)。
+        把「旧页整页快照」和「新页整页快照」各自放进一层，同时做位移动画，
+        所以看起来是**整页在翻**，而不是只有文字在动。
         """
         if new_index == self._index:
             return
-        body = self._body
-        # 截当前正文区（新页内容在 _render 后才会出现，所以先截）
-        pix = body.grab() if body.isVisible() else None
+        # 抓旧页前先确保快照层是隐藏的（避免把上一次的残影截进去）
+        self._flip_layer.hide()
+        self._flip_layer_in.hide()
+        card = self._flip_layer.parentWidget()
+        if card is None:
+            self._index = new_index
+            self._render()
+            return
+        # 1) 截旧页整页
+        old_pix = card.grab()
+        # 2) 渲染新页并截新页整页
         self._index = new_index
         self._render()
-        if pix is None or pix.isNull():
+        card = self._flip_layer.parentWidget()  # 重新取（render 不会重建 card）
+        new_pix = card.grab() if card is not None else None
+        if old_pix.isNull():
             return
-        self._play_flip(pix, body, direction)
+        self._play_flip(old_pix, new_pix, card, direction)
 
-    def _play_flip(self, pix: QPixmap, body: QWidget, direction: int) -> None:
-        layer = self._flip_layer
-        # 位置对齐正文区（相对所在的 card）
-        card = layer.parentWidget()
-        if card is None:
+    def _play_flip(self, old_pix: QPixmap, new_pix: QPixmap | None,
+                   card: QWidget, direction: int) -> None:
+        w, h = card.width(), card.height()
+        dist = w + 8  # 整页刚好滑出可视区
+
+        old_layer = self._flip_layer
+        new_layer = self._flip_layer_in
+        if new_pix is not None and not new_pix.isNull():
+            old_layer.setGeometry(0, 0, w, h)
+            old_layer.setPixmap(old_pix)
+            old_layer.setScaledContents(True)
+            old_layer.show()
+            old_layer.raise_()
+
+            new_layer.setGeometry(0, 0, w, h)
+            new_layer.setPixmap(new_pix)
+            new_layer.setScaledContents(True)
+            # 新页先停在另一侧（与滑动方向相反）
+            start_in = -dist if direction > 0 else dist
+            new_layer.move(start_in, 0)
+            new_layer.show()
+            new_layer.raise_()
+            old_layer.raise_()  # 旧页在最上
+
+            # 旧页滑出：d后翻(+1)→ 向左滑(-dist)；前翻(-1)→ 向右滑(+dist)
+            old_end_x = -dist if direction > 0 else dist
+            # 新页从反侧滑入到 0
+            new_start_x = dist if direction > 0 else -dist
+
+            anim_old = QPropertyAnimation(old_layer, b"pos", old_layer)
+            anim_old.setDuration(300)
+            anim_old.setStartValue(QPoint(0, 0))
+            anim_old.setEndValue(QPoint(old_end_x, 0))
+            anim_old.setEasingCurve(QEasingCurve.Type.InOutCubic)
+
+            anim_new = QPropertyAnimation(new_layer, b"pos", new_layer)
+            anim_new.setDuration(300)
+            anim_new.setStartValue(QPoint(new_start_x, 0))
+            anim_new.setEndValue(QPoint(0, 0))
+            anim_new.setEasingCurve(QEasingCurve.Type.InOutCubic)
+
+            group = QParallelAnimationGroup(old_layer)
+            group.addAnimation(anim_old)
+            group.addAnimation(anim_new)
+
+            def _done():
+                try:
+                    old_layer.hide()
+                    old_layer.clear()
+                    old_layer.move(0, 0)
+                    new_layer.hide()
+                    new_layer.clear()
+                    new_layer.move(0, 0)
+                except Exception:  # noqa: BLE001
+                    pass
+                self._flip_anim = None
+
+            group.finished.connect(_done)
+            self._flip_anim = group
+            group.start()
             return
-        top_left = body.mapTo(card, QPoint(0, 0))
-        layer.setGeometry(top_left.x(), top_left.y(), body.width(), body.height())
-        layer.setPixmap(pix)
-        layer.setScaledContents(True)
-        layer.show()
-        layer.raise_()
 
-        eff = QGraphicsOpacityEffect(layer)
-        layer.setGraphicsEffect(eff)
-        self._flip_label_opacity = eff
-
-        dist = int(body.width() * 0.42) * (1 if direction < 0 else -1)
-        start_pos = layer.pos()
-        anim_pos = QPropertyAnimation(layer, b"pos", layer)
-        anim_pos.setDuration(230)
-        anim_pos.setStartValue(start_pos)
-        anim_pos.setEndValue(start_pos + QPoint(dist, 0))
-        anim_pos.setEasingCurve(QEasingCurve.Type.OutCubic)
-
-        anim_op = QPropertyAnimation(eff, b"opacity", layer)
-        anim_op.setDuration(230)
+        # 新页快照拿不到：退化成「旧页滑出 + 淡出」
+        old_layer.setGeometry(0, 0, w, h)
+        old_layer.setPixmap(old_pix)
+        old_layer.setScaledContents(True)
+        old_layer.show()
+        old_layer.raise_()
+        eff = QGraphicsOpacityEffect(old_layer)
+        old_layer.setGraphicsEffect(eff)
+        old_end_x = -dist if direction > 0 else dist
+        anim_pos = QPropertyAnimation(old_layer, b"pos", old_layer)
+        anim_pos.setDuration(260)
+        anim_pos.setStartValue(QPoint(0, 0))
+        anim_pos.setEndValue(QPoint(old_end_x, 0))
+        anim_pos.setEasingCurve(QEasingCurve.Type.InOutCubic)
+        anim_op = QPropertyAnimation(eff, b"opacity", old_layer)
+        anim_op.setDuration(260)
         anim_op.setStartValue(1.0)
         anim_op.setEndValue(0.0)
-        anim_op.setEasingCurve(QEasingCurve.Type.InCubic)
-
-        group = QParallelAnimationGroup(layer)
+        group = QParallelAnimationGroup(old_layer)
         group.addAnimation(anim_pos)
         group.addAnimation(anim_op)
 
-        def _done():
+        def _done2():
             try:
-                layer.hide()
-                layer.clear()
-                layer.move(start_pos)
+                old_layer.hide()
+                old_layer.clear()
+                old_layer.move(0, 0)
             except Exception:  # noqa: BLE001
                 pass
             self._flip_anim = None
 
-        group.finished.connect(_done)
+        group.finished.connect(_done2)
         self._flip_anim = group
         group.start()
 
