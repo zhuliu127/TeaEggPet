@@ -36,6 +36,7 @@ from PySide6.QtWidgets import (
 )
 
 from . import library, runtime, schedule
+from . import settings_theme
 
 #: 本地模型的常见文件名：先填进下拉，点「检测 ComfyUI」再用 ComfyUI 的真实清单覆盖。
 #: 少了这份，用户重开设置页时下拉里只剩当前那一项（看不到 bf16 版）。
@@ -202,7 +203,11 @@ class CompanionSettingsDialog(QDialog):
         self._task: _Task | None = None
         self._bridge: _CallBridge | None = None   # 任务结果回主线程的中转（见 _run_task）
         self.setWindowTitle("陪伴扩展 · 设置")
-        self.setMinimumSize(680, 520)
+        self.setMinimumSize(720, 560)
+        # 统一视觉主题：浅色卡片风（页签下划线、圆角输入框、品牌蓝主按钮…）。
+        # 原先这里是裸 Qt 默认样式 + 一堆散落的 inline setStyleSheet，看起来又乱又丑。
+        # 集中到 companion/settings_theme.py 这一处，方便和主设置窗的浅色档保持一致。
+        self.setStyleSheet(settings_theme.DIALOG_QSS)
         # 设置项变多以后，窗口会被内容顶到超出屏幕、把底部按钮挤出去。
         # 这里先按屏幕可用区域的 88% 定尺寸，配合每个页签的滚动区，按钮永远露在外面。
         screen = QGuiApplication.primaryScreen()
@@ -220,12 +225,12 @@ class CompanionSettingsDialog(QDialog):
         root = QVBoxLayout(self)
         self.tabs = QTabWidget(self)
         self.tabs.addTab(self._scrolled(self._tab_image()), "生图接口")
-        self.tabs.addTab(self._tab_schedule(), "每日日程")
-        self.tabs.addTab(self._tab_walk(), "溜达")
-        self.tabs.addTab(self._tab_proactive(), "主动对话")
-        self.tabs.addTab(self._tab_voice(), "语音")
+        self.tabs.addTab(self._scrolled(self._tab_schedule()), "每日日程")
+        self.tabs.addTab(self._scrolled(self._tab_walk()), "溜达")
+        self.tabs.addTab(self._scrolled(self._tab_proactive()), "主动对话")
+        self.tabs.addTab(self._scrolled(self._tab_voice()), "语音")
         self.tabs.addTab(self._scrolled(self._tab_assistant()), "语音助手")
-        self.tabs.addTab(self._tab_about(), "说明")
+        self.tabs.addTab(self._scrolled(self._tab_about()), "说明")
         root.addWidget(self.tabs, 1)
 
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel, self)
@@ -244,32 +249,52 @@ class CompanionSettingsDialog(QDialog):
         area.setWidget(page)
         return area
 
+    # ---------------------------------------------------------------- 卡片式排布
+    # 各个页签统一用「白卡片分区」：每张 SettingsCard 是一个独立功能块，
+    # 标题在卡片头，行在卡片里。比裸 QFormLayout 一长条更好读、也更好看。
+    def _card_page(self) -> tuple[QWidget, QVBoxLayout]:
+        page = QWidget(self)
+        outer = QVBoxLayout(page)
+        outer.setContentsMargins(4, 6, 12, 10)
+        outer.setSpacing(12)
+        return page, outer
+
+    @staticmethod
+    def _card(outer: QVBoxLayout, title: str = "", desc: str = "") -> settings_theme.SettingsCard:
+        card = settings_theme.SettingsCard(title, desc)
+        outer.addWidget(card)
+        return card
+
     def _tab_image(self) -> QWidget:
         page = QWidget(self)
         outer = QVBoxLayout(page)
-        outer.setContentsMargins(0, 0, 0, 0)
-        outer.setSpacing(4)
+        outer.setContentsMargins(4, 6, 12, 10)
+        outer.setSpacing(12)
 
-        # 每一段单独一个容器：切「生成方式」时整段 setVisible，
+        # 每一段单独一个卡片：切「生成方式」时整卡 setVisible，
         # 隐藏后高度归零。用 QFormLayout.setRowVisible 藏行会留下行间距，
         # 云端模式下会凭空多出上百像素空白。
         sections: dict[str, QWidget] = {}
+        cards: dict[str, settings_theme.SettingsCard] = {}
 
-        def make_section(key: str) -> QFormLayout:
-            holder = QWidget(page)
-            layout = QFormLayout(holder)
-            layout.setContentsMargins(0, 0, 0, 0)
-            layout.setLabelAlignment(Qt.AlignmentFlag.AlignRight)
-            layout.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
-            outer.addWidget(holder)
-            sections[key] = holder
-            return layout
+        def make_section(key: str, title: str = "", desc: str = "") -> QFormLayout:
+            card = settings_theme.SettingsCard(title, desc, page)
+            outer.addWidget(card)
+            sections[key] = card
+            cards[key] = card
+            return card.form()
 
-        form = make_section("public")
+        def set_title(key: str, title: str) -> None:
+            card = cards.get(key)
+            if card is not None:
+                card.set_title(title)
+
+        form = make_section("public", "生成方式与画幅")
         cloud_form = make_section("cloud")
-        local_form = make_section("local")
-        lib_form = make_section("lib")
-        detail_form = make_section("libdetail")
+        cloud_form = make_section("cloud", "云端 API", "只有选上面「云端 API」时才生效")
+        local_form = make_section("local", "本地模型 · ComfyUI + Qwen-Image 2.1", "只有选上面「本地模型」时才生效")
+        lib_form = make_section("lib", "素材库", "两条生图路线共用")
+        detail_form = make_section("libdetail", "素材库目录", "一般不用改，点上面的「显示目录路径」才展开")
         self._image_groups = sections
 
         FORMS = {"": form, "cloud": cloud_form, "local": local_form,
@@ -282,10 +307,8 @@ class CompanionSettingsDialog(QDialog):
             else:
                 target.addRow(label, widget)
 
-        def section(text: str) -> QLabel:
-            label = QLabel(text)
-            label.setStyleSheet("color:#5b6480;font-size:12px;font-weight:600;padding-top:8px;")
-            return label
+        def section(text: str) -> QLabel:  # noqa: ARG001 —— 保留兼容，标题已改由卡片头承担
+            return QLabel(text)
 
         # ---------------- 公共：生成方式 ----------------
         box = QHBoxLayout()
@@ -342,8 +365,6 @@ class CompanionSettingsDialog(QDialog):
         row("", "", self.test_status)
 
         # ---------------- 云端 API ----------------
-        row("cloud", section("云端 API（只有选上面「云端 API」时才生效）"))
-
         self.image_provider = QComboBox()
         self.image_provider.addItem("65535 原生异步任务（/v1/tasks）", "65535")
         self.image_provider.addItem("OpenAI 兼容（/v1/images）", "openai")
@@ -370,8 +391,6 @@ class CompanionSettingsDialog(QDialog):
         row("cloud", "画风", self.style_prompt)
 
         # ---------------- 本地 ComfyUI ----------------
-        row("local", section("本地模型 · ComfyUI + Qwen-Image 2.1（只有选上面「本地模型」时才生效）"))
-
         self.comfy_url = _line()
         self.comfy_url.setPlaceholderText("http://127.0.0.1:8188")
         row("local", "ComfyUI 地址", self.comfy_url)
@@ -475,7 +494,6 @@ class CompanionSettingsDialog(QDialog):
         row("local", "", self.comfy_status)
 
         # ---------------- 素材库（两条路共用） ----------------
-        row("lib", section("素材库（两条生图路线共用）"))
         manage = QPushButton("管理素材库与关键词…（加人物 / 衣服 / 场景）")
         manage.clicked.connect(lambda: runtime.open_library(self))
         self.lib_toggle = QCheckBox("显示目录路径（一般不用改）")
@@ -505,37 +523,31 @@ class CompanionSettingsDialog(QDialog):
         return page
 
     def _tab_schedule(self) -> QWidget:
-        page = QWidget(self)
-        outer = QVBoxLayout(page)
-        outer.setContentsMargins(0, 0, 0, 0)
-        outer.setSpacing(8)
-        top = QWidget(page)
-        form = QFormLayout(top)
-        form.setContentsMargins(0, 0, 0, 0)
-        form.setLabelAlignment(Qt.AlignmentFlag.AlignRight)
-        outer.addWidget(top)
+        page, outer = self._card_page()
 
+        card1 = self._card(outer, "基础", "角色设定越具体，生成的照片和聊天越像她")
         self.schedule_enabled = QCheckBox("启用（聊天与照片都会参考她此刻在做什么）")
-        form.addRow("每日日程", self.schedule_enabled)
+        card1.add_row("每日日程", self.schedule_enabled)
 
         self.schedule_autofill = QCheckBox("启动时如果今天还没有日程，自动生成一份")
-        form.addRow("自动补日程", self.schedule_autofill)
+        card1.add_row("自动补日程", self.schedule_autofill)
 
         self.character_name = _line()
-        form.addRow("角色名", self.character_name)
+        card1.add_row("角色名", self.character_name)
 
         self.partner_name = _line()
         self.partner_name.setPlaceholderText("她怎么称呼你，可留空")
-        form.addRow("称呼", self.partner_name)
+        card1.add_row("称呼", self.partner_name)
 
         self.persona = _area(height=88)
         self.persona.setPlaceholderText("她的名字、性格、工作、住哪……写得越具体越像。")
-        form.addRow("人设", self.persona)
+        card1.add_row("人设", self.persona)
 
         self.extra_rules = _area(height=58)
         self.extra_rules.setPlaceholderText("固定设定：住哪、在哪上班、常去的店……")
-        form.addRow("固定设定", self.extra_rules)
+        card1.add_row("固定设定", self.extra_rules)
 
+        card2 = self._card(outer, "生成日程", "每晚定时把第二天的日程排出来，也可以手动生成")
         row = QHBoxLayout()
         self.generate_at = QTimeEdit()
         self.generate_at.setDisplayFormat("HH:mm")
@@ -551,7 +563,7 @@ class CompanionSettingsDialog(QDialog):
         row.addWidget(btn_tomorrow)
         row.addWidget(btn_selected)
         row.addStretch(1)
-        form.addRow("", self._wrap(row))
+        card2.add_widget(self._wrap(row))
 
         # 日程 × 素材：这张表就是两个能力交汇的地方
         self.panel = ScheduleLinkPanel(self.store, self)
@@ -559,14 +571,13 @@ class CompanionSettingsDialog(QDialog):
         return page
 
     def _tab_walk(self) -> QWidget:
-        page = QWidget(self)
-        form = QFormLayout(page)
-        form.setLabelAlignment(Qt.AlignmentFlag.AlignRight)
+        page, outer = self._card_page()
+        card = self._card(outer, "溜达设置", "按快捷键让她出门走一会儿，途中会像发微信一样报一句")
 
         self.duration_mode = QComboBox()
         self.duration_mode.addItem("跟每日日程此刻这一段剩余时间一致", "schedule")
         self.duration_mode.addItem("固定时长", "fixed")
-        form.addRow("溜达多久", self.duration_mode)
+        card.add_row("溜达多久", self.duration_mode)
 
         row = QHBoxLayout()
         self.fixed_minutes = QSpinBox()
@@ -584,18 +595,20 @@ class CompanionSettingsDialog(QDialog):
         row.addWidget(self.min_minutes)
         row.addWidget(QLabel("最长"))
         row.addWidget(self.max_minutes)
-        form.addRow("", self._wrap(row))
+        card.add_widget(self._wrap(row))
 
         self.message_every = QSpinBox()
         self.message_every.setRange(1, 60)
         self.message_every.setSuffix(" 分钟")
-        form.addRow("每隔多久报一句", self.message_every)
+        card.add_row("每隔多久报一句", self.message_every)
 
         self.auto_selfie = QCheckBox("回来时按此刻的日程发自拍")
-        form.addRow("自拍", self.auto_selfie)
+        card.add_row("自拍", self.auto_selfie)
 
+        card2 = self._card(outer, "手动操作")
         row = QHBoxLayout()
         self.walk_btn = QPushButton("现在试一次")
+        self.walk_btn.setObjectName("primary")
         self.walk_btn.clicked.connect(self._toggle_walk)
         self.selfie_btn = QPushButton("现在发一张自拍")
         self.selfie_btn.setToolTip("按「此刻正在做什么」拍一张，不溜达；快捷键在「桌宠设置 → 互动 → 快捷键 → 发自拍」")
@@ -603,30 +616,27 @@ class CompanionSettingsDialog(QDialog):
         row.addWidget(self.walk_btn)
         row.addWidget(self.selfie_btn)
         row.addStretch(1)
-        form.addRow("", self._wrap(row))
+        card2.add_widget(self._wrap(row))
         self.walk_status = QLabel("")
         self.walk_status.setWordWrap(True)
-        form.addRow("", self.walk_status)
-        hint = QLabel(
+        card2.add_widget(self.walk_status)
+        card2.add_widget(settings_theme.hint_label(
             "全局快捷键在「桌宠设置 → 互动 → 快捷键 → 出去溜达」里绑（默认 Alt+F1）。\n"
             "溜达期间：她会在桌面底边走，隔一会儿像发微信一样报一句；再按一次快捷键或点菜单里的「叫她回家」就结束。"
-        )
-        hint.setWordWrap(True)
-        form.addRow("", hint)
+        ))
         return page
 
     def _tab_voice(self) -> QWidget:
         """本地 GPT-SoVITS：模型 / 参考音频 / 语速都能自己定。"""
-        page = QWidget(self)
-        form = QFormLayout(page)
-        form.setLabelAlignment(Qt.AlignmentFlag.AlignRight)
+        page, outer = self._card_page()
 
+        card1 = self._card(outer, "语音念白", "用本地 GPT-SoVITS 把回复念出来（开启后宿主自带的报时/朗读会自动让位）")
         self.tts_enabled = QCheckBox("用本地 GPT-SoVITS 念出来")
         self.tts_enabled.setToolTip(
             "开启后会关掉宿主自带的语音报时 / AI 回复朗读 —— 它们走另一条音频通道，\n"
             "两套同时开会各念各的（一个报时、一个念主动消息）")
         self.tts_enabled.toggled.connect(self._on_local_tts_toggled)
-        form.addRow("语音", self.tts_enabled)
+        card1.add_row("语音", self.tts_enabled)
         self.tts_read_chat = QCheckBox("念出 AI 对话回复（完整聊天窗 / 快速对话 / 灵动岛）")
         self.tts_read_chat.setToolTip(
             "回复完成后自动合成并播放；长回复会按句切分，第一句几秒内就出声。\n"
@@ -643,12 +653,13 @@ class CompanionSettingsDialog(QDialog):
         self.tts_read_walk.setToolTip(
             "出门、途中「我在外面散步，风挺大」、回家这几句念出来；\n"
             "「拍一张照片…」这类过程提示和报错只出气泡不念")
-        form.addRow("", self.tts_read_chat)
-        form.addRow("", self.tts_read_proactive)
-        form.addRow("", self.tts_read_screen)
-        form.addRow("", self.tts_read_self_talk)
-        form.addRow("", self.tts_read_walk)
+        card1.add_row("念什么", self.tts_read_chat)
+        card1.add_row("", self.tts_read_proactive)
+        card1.add_row("", self.tts_read_screen)
+        card1.add_row("", self.tts_read_self_talk)
+        card1.add_row("", self.tts_read_walk)
 
+        card2 = self._card(outer, "模型与服务", "GPT-SoVITS 的 api_v2.py 要在跑（默认 9880 端口）")
         row = QHBoxLayout()
         self.tts_dir = QLineEdit()
         self.tts_dir.setPlaceholderText("GPT-SoVITS 安装目录")
@@ -656,21 +667,21 @@ class CompanionSettingsDialog(QDialog):
         browse_dir.clicked.connect(self._pick_tts_dir)
         row.addWidget(self.tts_dir, 1)
         row.addWidget(browse_dir)
-        form.addRow("安装目录", self._wrap(row))
+        card2.add_row("安装目录", self._wrap(row))
 
         self.tts_api = QLineEdit()
         self.tts_api.setPlaceholderText("http://127.0.0.1:9880")
-        form.addRow("服务地址", self.tts_api)
+        card2.add_row("服务地址", self.tts_api)
 
         self.tts_gpt = QComboBox()
         self.tts_gpt.setEditable(True)
         self.tts_gpt.setToolTip("留空 = 用服务当前加载的 GPT 权重")
-        form.addRow("GPT 模型", self.tts_gpt)
+        card2.add_row("GPT 模型", self.tts_gpt)
 
         self.tts_sovits = QComboBox()
         self.tts_sovits.setEditable(True)
         self.tts_sovits.setToolTip("留空 = 用服务当前加载的 SoVITS 权重")
-        form.addRow("SoVITS 模型", self.tts_sovits)
+        card2.add_row("SoVITS 模型", self.tts_sovits)
 
         row = QHBoxLayout()
         self.tts_ref = QLineEdit()
@@ -679,11 +690,11 @@ class CompanionSettingsDialog(QDialog):
         browse_ref.clicked.connect(self._pick_tts_ref)
         row.addWidget(self.tts_ref, 1)
         row.addWidget(browse_ref)
-        form.addRow("参考音频", self._wrap(row))
+        card2.add_row("参考音频", self._wrap(row))
 
         self.tts_ref_text = QLineEdit()
         self.tts_ref_text.setPlaceholderText("参考音频里说的那句话（要和音频一致）")
-        form.addRow("参考文本", self.tts_ref_text)
+        card2.add_row("参考文本", self.tts_ref_text)
 
         row = QHBoxLayout()
         self.tts_speed = QDoubleSpinBox()
@@ -698,10 +709,12 @@ class CompanionSettingsDialog(QDialog):
         row.addWidget(QLabel("语言"))
         row.addWidget(self.tts_text_lang)
         row.addStretch(1)
-        form.addRow("语速 / 语言", self._wrap(row))
+        card2.add_row("语速 / 语言", self._wrap(row))
 
+        card3 = self._card(outer, "启动与试听")
         row = QHBoxLayout()
         self.tts_start_btn = QPushButton("启动 / 自动连接")
+        self.tts_start_btn.setObjectName("primary")
         self.tts_start_btn.setToolTip(
             "先在候选端口找已经在跑的 api_v2；找不到就用安装目录里的 runtime python\n"
             "挑一个空闲端口后台启动 api_v2.py，并把地址填回上面的「服务地址」")
@@ -714,20 +727,18 @@ class CompanionSettingsDialog(QDialog):
         row.addWidget(self.tts_test_btn)
         row.addWidget(self.tts_play_btn)
         row.addStretch(1)
-        form.addRow("", self._wrap(row))
+        card3.add_widget(self._wrap(row))
         self.tts_status = QLabel("先确保 GPT-SoVITS 的 api_v2.py 在跑（默认 9880 端口）")
         self.tts_status.setWordWrap(True)
-        form.addRow("", self.tts_status)
+        card3.add_widget(self.tts_status)
 
-        hint = QLabel(
+        card3.add_widget(settings_theme.hint_label(
             "开启后：AI 对话回复、主动说的话、截图问答、点击台词、溜达播报都会用这个声音自动念出来"
             "（长回复按句播，新回复覆盖没念完的旧内容）；同时宿主自带的语音报时 / 回复朗读会自动让位。\n"
             "服务地址要填 api_v2.py 的地址（默认 9880），不是 webui.py 的网页地址"
             "（9871/9872/9874 是网页界面，调不通语音）。\n"
             "模型下拉是从安装目录下的 GPT_weights*/SoVITS_weights* 扫出来的，也可以直接手填相对路径。"
-        )
-        hint.setWordWrap(True)
-        form.addRow("", hint)
+        ))
         return page
 
     def _tts_form_values(self) -> dict:
@@ -893,22 +904,19 @@ class CompanionSettingsDialog(QDialog):
         """语音助手：推挽式（按住语音键说话 → 松开识别 → 进对话）。"""
         from . import asr as asr_mod
 
-        page = QWidget(self)
-        form = QFormLayout(page)
-        form.setLabelAlignment(Qt.AlignmentFlag.AlignRight)
+        page, outer = self._card_page()
 
+        card1 = self._card(outer, "总开关与按键", "按住语音键说话，松开自动识别发送，AI 用语音回复")
         self.voice_enabled = QCheckBox("开启语音助手（按住语音键说话）")
         self.voice_enabled.setToolTip(
             "开启后，按住设置的语音键对着麦克风说话，松开后程序会用本地 Whisper 把"
             "这段话转成文字发进 AI 对话，AI 生成回复并用语音念出来。平时不占用麦克风。")
-        form.addRow("总开关", self.voice_enabled)
+        card1.add_row("总开关", self.voice_enabled)
 
-        hint0 = QLabel(
-            "工作方式：**按住**语音键说话 → **松开**自动识别并发送给 AI，AI 回复会用"
-            "语音念出来。不用时说「自拍」会先问你要不要拍（说「确认」才拍）；说"
-            "「溜达」出去、说「回家」回来（会发自拍）。已不再需要唤醒词/结束词。")
-        hint0.setWordWrap(True)
-        form.addRow("", hint0)
+        card1.add_widget(settings_theme.hint_label(
+            "工作方式：按住语音键说话 → 松开自动识别并发送给 AI，AI 回复会用语音念出来。"
+            "直接说「自拍」就拍一张（不用再确认）；说「溜达」出去、说「回家」回来（会发自拍）。"
+            "已不再需要唤醒词 / 结束词。"))
 
         # 语音键（按住说话）
         row = QHBoxLayout()
@@ -917,9 +925,8 @@ class CompanionSettingsDialog(QDialog):
         self.voice_hotkey.setToolTip(
             "按住这个组合键说话，松开结束。写法如 win+alt、ctrl+alt、ctrl+shift。"
             "只支持「修饰键」组合（Win/Alt/Ctrl/Shift）。")
-        row.addWidget(QLabel("语音键"))
         row.addWidget(self.voice_hotkey, 1)
-        form.addRow("按键", self._wrap(row))
+        card1.add_row("语音键", self._wrap(row))
 
         row = QHBoxLayout()
         self.voice_device = QComboBox()
@@ -936,7 +943,7 @@ class CompanionSettingsDialog(QDialog):
         row.addWidget(self.voice_device, 1)
         row.addWidget(btn_dev)
         row.addWidget(self.voice_test_btn)
-        form.addRow("麦克风", self._wrap(row))
+        card1.add_row("麦克风", self._wrap(row))
 
         # 麦克风测试：实时电平条 + 结果文字
         self.voice_meter = QProgressBar()
@@ -948,19 +955,15 @@ class CompanionSettingsDialog(QDialog):
         self.voice_test_label = QLabel("")
         self.voice_test_label.setWordWrap(True)
         self.voice_test_label.setVisible(False)
-        form.addRow("", self.voice_meter)
-        form.addRow("", self.voice_test_label)
+        card1.add_widget(self.voice_meter)
+        card1.add_widget(self.voice_test_label)
 
-        sep = QFrame()
-        sep.setFrameShape(QFrame.Shape.HLine)
-        form.addRow(sep)
-
-        # ---- Qwen3-ASR 语音识别模型 ----
+        card2 = self._card(outer, "语音识别模型", "Qwen3-ASR，从魔搭（ModelScope）国内镜像下载，无需翻墙")
         # 说明当前**实际在用**的模型
         self.model_current_label = QLabel("")
         self.model_current_label.setWordWrap(True)
-        self.model_current_label.setStyleSheet("color:#3a7bd5;")
-        form.addRow("当前使用", self.model_current_label)
+        self.model_current_label.setStyleSheet(f"color:{settings_theme.ACCENT};")
+        card2.add_row("当前使用", self.model_current_label)
 
         # 语音识别模型（按住说话松开后整句转写）
         row = QHBoxLayout()
@@ -969,10 +972,11 @@ class CompanionSettingsDialog(QDialog):
             self.whisper_size.addItem(label, size)
         row.addWidget(self.whisper_size, 1)
         self.whisper_download_btn = QPushButton("下载模型")
+        self.whisper_download_btn.setObjectName("accentGhost")
         self.whisper_download_btn.setToolTip("从魔搭（ModelScope）国内镜像下载所选 Qwen3-ASR 模型，无需翻墙")
         self.whisper_download_btn.clicked.connect(self._download_whisper_model)
         row.addWidget(self.whisper_download_btn)
-        form.addRow("语音识别模型", self._wrap(row))
+        card2.add_row("识别模型", self._wrap(row))
 
         # ---- 下载进度（进度条 + 已下/总量/速度文字）----
         self.whisper_progress = QProgressBar()
@@ -989,7 +993,7 @@ class CompanionSettingsDialog(QDialog):
         prog_col.setSpacing(2)
         prog_col.addWidget(self.whisper_progress)
         prog_col.addWidget(self.whisper_progress_label)
-        form.addRow("下载进度", self._wrap(prog_col))
+        card2.add_row("下载进度", self._wrap(prog_col))
 
         row = QHBoxLayout()
         self.whisper_path = QLineEdit()
@@ -1001,28 +1005,27 @@ class CompanionSettingsDialog(QDialog):
         row.addWidget(self.whisper_path, 1)
         row.addWidget(btn_pick)
         row.addWidget(btn_scan)
-        form.addRow("模型路径", self._wrap(row))
+        card2.add_row("模型路径", self._wrap(row))
 
         self.whisper_local_list = QComboBox()
         self.whisper_local_list.setToolTip("本机扫描到的 Qwen3-ASR 模型，选中即填入上面的路径")
         self.whisper_local_list.activated.connect(self._use_scanned_whisper)
-        form.addRow("已有模型", self.whisper_local_list)
+        card2.add_row("已有模型", self.whisper_local_list)
 
         # ---- 语音运行时（torch/transformers/qwen_asr 重依赖，按需下载）----
-        sep2 = QFrame()
-        sep2.setFrameShape(QFrame.Shape.HLine)
-        form.addRow(sep2)
+        card3 = self._card(outer, "语音运行时", "语音识别引擎（torch/transformers 等，约 300MB）按需下载，装一次即可")
         row = QHBoxLayout()
         self.runtime_status_label = QLabel("")
         self.runtime_status_label.setWordWrap(True)
         self.runtime_download_btn = QPushButton("下载语音运行时")
+        self.runtime_download_btn.setObjectName("accentGhost")
         self.runtime_download_btn.setToolTip(
             "语音识别引擎（torch/transformers 等，约 300MB）不随本体打包，点击从国内镜像"
             "下载一次即可。装好后重启程序或点「应用并重启监听」生效。")
         self.runtime_download_btn.clicked.connect(self._download_runtime_pack)
         row.addWidget(self.runtime_status_label, 1)
         row.addWidget(self.runtime_download_btn)
-        form.addRow("语音运行时", self._wrap(row))
+        card3.add_widget(self._wrap(row))
 
         self.runtime_progress = QProgressBar()
         self.runtime_progress.setRange(0, 100)
@@ -1038,7 +1041,7 @@ class CompanionSettingsDialog(QDialog):
         rprog_col.setSpacing(2)
         rprog_col.addWidget(self.runtime_progress)
         rprog_col.addWidget(self.runtime_progress_label)
-        form.addRow("运行时下载", self._wrap(rprog_col))
+        card3.add_widget(self._wrap(rprog_col))
         self._refresh_runtime_status()
 
         row = QHBoxLayout()
@@ -1050,31 +1053,30 @@ class CompanionSettingsDialog(QDialog):
         for text, data in (("float32（CPU 推荐）", "float32"), ("float16（GPU）", "float16")):
             self.whisper_compute.addItem(text, data)
         self.whisper_compute.setVisible(False)
-        row.addWidget(QLabel("识别运行设备"))
         row.addWidget(self.whisper_device)
         row.addStretch(1)
-        form.addRow("性能", self._wrap(row))
+        card3.add_row("运行设备", self._wrap(row))
 
+        card4 = self._card(outer, "状态与操作")
         self.voice_status = QLabel("")
         self.voice_status.setWordWrap(True)
-        form.addRow("状态", self.voice_status)
+        card4.add_widget(self.voice_status)
 
         btn_row = QHBoxLayout()
         self.voice_restart_btn = QPushButton("应用并重启监听")
+        self.voice_restart_btn.setObjectName("primary")
         self.voice_restart_btn.clicked.connect(self._restart_voice_assistant)
         self.voice_status_btn = QPushButton("查看识别状态")
         self.voice_status_btn.clicked.connect(self._show_voice_state)
         btn_row.addWidget(self.voice_restart_btn)
         btn_row.addWidget(self.voice_status_btn)
         btn_row.addStretch(1)
-        form.addRow("", self._wrap(btn_row))
+        card4.add_widget(self._wrap(btn_row))
 
-        hint = QLabel(
+        card4.add_widget(settings_theme.hint_label(
             "小提示：按住「语音键」说话，松开后自动用本地 Qwen3-ASR 识别并发送给 AI，"
             "回复会用语音念出来（需要先在上方「语音识别模型」下载/选择模型）。\n"
-            "模型下载走魔搭（ModelScope）国内镜像；也能自己下好 Qwen3-ASR 模型后填路径或点「自动搜索本机」。")
-        hint.setWordWrap(True)
-        form.addRow("", hint)
+            "模型下载走魔搭（ModelScope）国内镜像；也能自己下好 Qwen3-ASR 模型后填路径或点「自动搜索本机」。"))
         return page
 
     def _refresh_voice_devices(self) -> None:
@@ -1331,17 +1333,16 @@ class CompanionSettingsDialog(QDialog):
         self._refresh_model_current()
 
     def _tab_proactive(self) -> QWidget:
-        page = QWidget(self)
-        form = QFormLayout(page)
-        form.setLabelAlignment(Qt.AlignmentFlag.AlignRight)
+        page, outer = self._card_page()
 
+        card1 = self._card(outer, "主动开口", "让她按间隔自己发消息找你，消息也会出现在「AI 对话」里")
         self.proactive_enabled = QCheckBox("让她自己开口找你（消息也会出现在「AI 对话」里）")
-        form.addRow("主动对话", self.proactive_enabled)
+        card1.add_row("主动对话", self.proactive_enabled)
 
         self.proactive_first = QSpinBox()
         self.proactive_first.setRange(1, 240)
         self.proactive_first.setSuffix(" 分钟")
-        form.addRow("启动后多久可能开口", self.proactive_first)
+        card1.add_row("启动后多久可能开口", self.proactive_first)
 
         row = QHBoxLayout()
         self.proactive_min = QSpinBox()
@@ -1355,15 +1356,16 @@ class CompanionSettingsDialog(QDialog):
         row.addWidget(QLabel("最长"))
         row.addWidget(self.proactive_max)
         row.addStretch(1)
-        form.addRow("两次之间间隔", self._wrap(row))
+        card1.add_row("两次之间间隔", self._wrap(row))
 
+        card2 = self._card(outer, "免打扰与频率上限")
         self.proactive_quiet = QLineEdit()
         self.proactive_quiet.setPlaceholderText("0-8（跨零点写 23:30-7:00，留空=不设免打扰）")
         self.proactive_quiet.textChanged.connect(self._refresh_quiet_hint)
-        form.addRow("免打扰时段", self.proactive_quiet)
+        card2.add_row("免打扰时段", self.proactive_quiet)
         self.quiet_hint = QLabel("")
         self.quiet_hint.setWordWrap(True)
-        form.addRow("", self.quiet_hint)
+        card2.add_widget(self.quiet_hint)
 
         row = QHBoxLayout()
         self.proactive_unanswered = QSpinBox()
@@ -1379,10 +1381,11 @@ class CompanionSettingsDialog(QDialog):
         row.addWidget(QLabel("每天最多"))
         row.addWidget(self.proactive_daily)
         row.addStretch(1)
-        form.addRow("", self._wrap(row))
+        card2.add_widget(self._wrap(row))
 
+        card3 = self._card(outer, "记忆与提示词")
         self.proactive_memory = QCheckBox("用「AI 对话」里记住的事（她记得你是谁、你的习惯）")
-        form.addRow("记忆", self.proactive_memory)
+        card3.add_row("记忆", self.proactive_memory)
 
         row = QHBoxLayout()
         self.proactive_history = QSpinBox()
@@ -1392,30 +1395,29 @@ class CompanionSettingsDialog(QDialog):
         row.addWidget(QLabel("参考最近对话"))
         row.addWidget(self.proactive_history)
         row.addStretch(1)
-        form.addRow("", self._wrap(row))
+        card3.add_widget(self._wrap(row))
 
         self.proactive_prompt = QPlainTextEdit()
         self.proactive_prompt.setPlaceholderText("留空 = 用内置提示词（按此刻日程、人设、最近聊天生成一句话）")
         self.proactive_prompt.setFixedHeight(150)
-        form.addRow("提示词", self.proactive_prompt)
+        card3.add_row("提示词", self.proactive_prompt)
 
+        card4 = self._card(outer, "测试")
         row = QHBoxLayout()
         self.proactive_btn = QPushButton("现在说一句")
+        self.proactive_btn.setObjectName("primary")
         self.proactive_btn.clicked.connect(self._test_proactive)
         row.addWidget(self.proactive_btn)
         row.addStretch(1)
-        form.addRow("", self._wrap(row))
+        card4.add_widget(self._wrap(row))
         self.proactive_status = QLabel("")
         self.proactive_status.setWordWrap(True)
-        form.addRow("", self.proactive_status)
+        card4.add_widget(self.proactive_status)
 
-        hint = QLabel(
+        card4.add_widget(settings_theme.hint_label(
             "规则：启动后按「启动后多久」等一会儿再开口，之后在最短/最长之间随机；\n"
             "免打扰时段内不会说话；连着几条没人回会自己收声（可在上面调）；\n"
-            "她说的每一句都会作为一条消息写进「AI 对话」，打开就能接着聊。"
-        )
-        hint.setWordWrap(True)
-        form.addRow("", hint)
+            "她说的每一句都会作为一条消息写进「AI 对话」，打开就能接着聊。"))
         return page
 
     def _refresh_quiet_hint(self) -> None:
@@ -1467,8 +1469,8 @@ class CompanionSettingsDialog(QDialog):
         self._run_task(run, ok, self.proactive_btn, bad)
 
     def _tab_about(self) -> QWidget:
-        page = QWidget(self)
-        box = QVBoxLayout(page)
+        page, outer = self._card_page()
+        card = self._card(outer, "关于陪伴扩展")
         text = QLabel(
             "这一份功能是在 dsh-pet 桌内版上额外挂的「陪伴扩展」：\n\n"
             "· 出去溜达 + 发自拍：按全局快捷键让她出门，回来把自拍贴给你；\n"
@@ -1478,11 +1480,12 @@ class CompanionSettingsDialog(QDialog):
             "素材库目录结构和 dsh-image-studio 一致，可以直接指向原来的库。"
         )
         text.setWordWrap(True)
-        box.addWidget(text)
+        text.setStyleSheet(f"color:{settings_theme.INK_SOFT}; font-size:13px; line-height:150%;")
+        card.add_widget(text)
         open_btn = QPushButton("打开数据目录")
         open_btn.clicked.connect(lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.store.root))))
-        box.addWidget(open_btn)
-        box.addStretch(1)
+        card.add_widget(open_btn)
+        outer.addStretch(1)
         return page
 
     def _sync_lib_detail(self) -> None:
