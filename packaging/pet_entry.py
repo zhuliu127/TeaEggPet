@@ -66,6 +66,13 @@ if "--ocr-worker" in sys.argv:
 
     sys.exit(_run_ocr_worker())
 
+if "--asr-worker" in sys.argv:
+    # 语音识别（Qwen3-ASR）常驻子进程：torch 一进程只能初始化一次，放独立进程才能
+    # 「重启=全新 torch」，手动「加载模型」也才能救回。必须在 import pet.app 之前分流。
+    from pet.__main__ import _run_asr_worker
+
+    sys.exit(_run_asr_worker())
+
 from pet.app import main
 
 if __name__ == "__main__":

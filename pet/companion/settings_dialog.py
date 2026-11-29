@@ -1066,9 +1066,13 @@ class CompanionSettingsDialog(QDialog):
         self.voice_restart_btn = QPushButton("应用并重启监听")
         self.voice_restart_btn.setObjectName("primary")
         self.voice_restart_btn.clicked.connect(self._restart_voice_assistant)
+        self.voice_load_btn = QPushButton("手动加载模型")
+        self.voice_load_btn.setObjectName("accentGhost")
+        self.voice_load_btn.clicked.connect(self._manual_load_model)
         self.voice_status_btn = QPushButton("查看识别状态")
         self.voice_status_btn.clicked.connect(self._show_voice_state)
         btn_row.addWidget(self.voice_restart_btn)
+        btn_row.addWidget(self.voice_load_btn)
         btn_row.addWidget(self.voice_status_btn)
         btn_row.addStretch(1)
         card4.add_widget(self._wrap(btn_row))
@@ -1296,6 +1300,45 @@ class CompanionSettingsDialog(QDialog):
         from PySide6.QtCore import QTimer
 
         QTimer.singleShot(2500, self._refresh_model_current)
+
+    def _manual_load_model(self) -> None:
+        """手动重新加载识别模型：重启识别子进程后重载，解决偶尔自动加载失败。
+
+        torch 一进程只能初始化一次，首次 import 失败后主进程永久废掉；这里的「加载」
+        是重启独立子进程（全新 torch）+ 重新 load，所以能救回失败状态。
+        """
+        try:
+            va = runtime.voice_assistant()
+        except Exception:  # noqa: BLE001
+            va = None
+        if va is None:
+            self.voice_status.setText(
+                "语音助手还没启动：请先勾选上方「总开关」并点「应用并重启监听」。")
+            return
+        # 先把表单值落库，确保用当前选择的模型路径/设备加载
+        try:
+            self.store.apply(self._collect())
+        except Exception:  # noqa: BLE001
+            log.exception("保存语音助手设置失败")
+        self.voice_load_btn.setEnabled(False)
+        self.voice_status.setText("正在重新加载识别模型（重启识别进程）…")
+
+        def run():
+            return va.reload_model()
+
+        def ok(result):
+            self.voice_load_btn.setEnabled(True)
+            if result:
+                self.voice_status.setText("识别模型已加载 ✓")
+            else:
+                self.voice_status.setText("加载未能完成，请看上方「语音运行时」是否已装好，或查看「识别状态」。")
+            self._refresh_model_current()
+
+        def bad(msg):
+            self.voice_load_btn.setEnabled(True)
+            self.voice_status.setText(f"加载失败：{msg}")
+
+        self._run_task(run, ok, self.voice_load_btn, bad)
 
     def _refresh_model_current(self) -> None:
         """把「当前实际加载的识别模型」显示出来，让用户看清正在用哪个。"""

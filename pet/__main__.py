@@ -137,6 +137,18 @@ def _run_settings(config=None) -> int:
     )
 
 
+def _run_asr_worker() -> int:
+    """--asr-worker：语音识别（Qwen3-ASR）的常驻子进程（不导入 pet.app，也不导入 PySide）。
+
+    语音识别放进独立进程的原因见 ``pet/companion/asr_worker``：torch 同一进程只能
+    初始化一次，首次 import 失败后主进程即永久废掉；独立进程「重启=全新 torch」，
+    手动「加载模型」才能真正救回。路由必须在 ``from .app import main`` 之前分流。
+    """
+    from .companion.asr_worker import main as asr_worker_main
+
+    return asr_worker_main()
+
+
 def _run_ocr_worker() -> int:
     """--ocr-worker：本地 OCR 的识别子进程（**不导入 pet.app，也不导入 PySide**）。
 
@@ -168,6 +180,8 @@ def _main() -> int:
     # OCR 识别子进程：同样不导入 pet.app，而且**连 Qt 都不导入**（见 _run_ocr_worker）。
     if "--ocr-worker" in sys.argv:
         return _run_ocr_worker()
+    if "--asr-worker" in sys.argv:
+        return _run_asr_worker()
     from .app import main as app_main
     return app_main()
 

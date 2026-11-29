@@ -451,6 +451,11 @@ class VoiceAssistant(QObject):
         super().__init__(parent)
         self._app = app
         self._engine = None
+        # 语音识别放在独立常驻子进程里（torch 一进程只能初始化一次，独立进程才能
+        # 「重启=全新 torch」，也才能用手动「加载模型」按钮救回加载失败的情况）。
+        from .asr_client import AsrClient
+
+        self._asr_client = AsrClient()
         self._state = "off"
         self._pending_selfie = False   # 自拍二次确认中
         self._hotkey: Optional[PushToTalkHotkey] = None
@@ -560,6 +565,13 @@ class VoiceAssistant(QObject):
         except Exception:  # noqa: BLE001
             pass
         self._hotkey = None
+        # 关掉识别子进程（下次 start 会重新拉起）；不在这里阻塞太久。
+        try:
+            self._asr_client.stop()
+        except Exception:  # noqa: BLE001
+            log.debug("停止 ASR 子进程失败", exc_info=True)
+        self._engine = None
+        self._model_main_info = ""
         self._set_state("off")
 
     def reload(self) -> None:
@@ -895,10 +907,16 @@ class VoiceAssistant(QObject):
                 self._set_state("idle")
                 return
 
-            from . import asr
-
             # v1.4.39：直传原生采样率，不重采样、不滤波、不归一化——「原生语音识别」。
-            text = asr.transcribe(self._engine, audio, language="zh", sample_rate=sr)
+            # 识别在独立子进程里跑（torch 一进程只能初始化一次，且失败可重启恢复）。
+            resp = self._asr_client.transcribe(audio, sr)
+            if not resp.get("ok"):
+                self._set_state("idle")
+                err = str(resp.get("error") or "识别失败")
+                log.warning("语音识别失败：%s", err)
+                self.status.emit("（识别出错）%s" % err)
+                return
+            text = resp.get("text") or ""
             # 轻量繁→简转换（Qwen 中文偶尔输出繁体，纯显示层，不动音频）。
             text = _to_simplified(text or "")
             self.heard.emit(text or "")
@@ -975,21 +993,33 @@ class VoiceAssistant(QObject):
         try:
             device = str(self._cfg("companion_whisper_device", "cpu") or "cpu")
             compute = str(self._cfg("companion_whisper_compute", "int8") or "int8")
-            self._engine = asr.load_engine(model_dir, device=device, compute_type=compute)
+            resp = self._asr_client.load(model_dir, device=device, compute=compute)
+            if not resp.get("ok"):
+                err = str(resp.get("error") or "未知错误")
+                if resp.get("kind") == "unavailable":
+                    self.error.emit(err)
+                else:
+                    self.error.emit("加载模型失败：%s" % err)
+                return False
+            self._engine = True  # 标记已就绪（真正引擎在独立子进程里）
             self._model_main_info = str(model_dir)
-            try:
-                eff_cuda = bool(getattr(asr, "_cuda_available", None))
-            except Exception:
-                eff_cuda = False
-            eff_note = "cuda" if eff_cuda else ("cpu（CUDA 不可用已自动回退，不影响使用）"
-                                               if device != "cpu" else "cpu")
-            log.info("语音识别模型已加载：%s（Qwen3-ASR，请求 device=%s 实际=%s）",
-                     model_dir, device, eff_note)
+            log.info("语音识别模型已加载（子进程）：%s（Qwen3-ASR，请求 device=%s）",
+                     model_dir, device)
             return True
         except Exception as exc:  # noqa: BLE001
             log.exception("加载语音识别模型失败")
             self.error.emit(f"加载模型失败：{exc}")
             return False
+
+    def reload_model(self) -> bool:
+        """手动重新加载识别模型：重启工作子进程后重载。供设置页「加载模型」按钮用。"""
+        try:
+            self._asr_client.stop()
+        except Exception:  # noqa: BLE001
+            pass
+        self._engine = None
+        self._model_main_info = ""
+        return self._load_models()
 
     def model_info(self) -> dict:
         return {"dialog": getattr(self, "_model_main_info", "") or "",
