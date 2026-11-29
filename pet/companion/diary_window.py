@@ -37,6 +37,7 @@ from PySide6.QtGui import (
     QPainter,
     QPainterPath,
     QPixmap,
+    QRegion,
 )
 from PySide6.QtWidgets import (
     QFrame,
@@ -390,23 +391,35 @@ class DiaryBookWindow(QWidget):
         直接 ``card.grab()`` 得到的是矩形位图，翻页时四角会露出 90°。这里在
         透明的目标位图上用圆角 ``QPainterPath`` 裁剪后画上去，翻页过程中四角
         就是圆角。
+
+        注意：全程用**设备像素**坐标做裁剪（不引入 devicePixelRatio 换算），
+        否则 HiDPI 下把逻辑坐标的圆角路径与设备像素的位图混用，裁剪范围会跑偏、
+        四角裁不圆。位图本身仍带上原 dpr，逻辑尺寸不变。
         """
         src = card.grab()
         if src.isNull():
             return src
-        w, h = src.width(), src.height()
+        dpr = src.devicePixelRatio() or 1.0
+        w, h = src.width(), src.height()  # 设备像素
         out = QPixmap(w, h)
-        out.setDevicePixelRatio(src.devicePixelRatio())
         out.fill(Qt.GlobalColor.transparent)
         painter = QPainter(out)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
         path = QPainterPath()
-        dpr = src.devicePixelRatio() or 1.0
-        path.addRoundedRect(QRectF(0, 0, w / dpr, h / dpr), radius, radius)
-        painter.setClipPath(path)
+        r = radius * dpr  # 圆角半径同样换算到设备像素
+        path.addRoundedRect(QRectF(0, 0, w, h), r, r)
+        painter.setClipPath(path, Qt.ClipOperation.ReplaceClip)
         painter.drawPixmap(0, 0, src)
         painter.end()
+        out.setDevicePixelRatio(dpr)
         return out
+
+    def _rounded_mask(self, w: int, h: int, radius: float) -> QRegion:
+        """硬裁剪用的圆角区域（逻辑像素），给翻页快照层做 setMask。"""
+        path = QPainterPath()
+        path.addRoundedRect(QRectF(0, 0, w, h), radius, radius)
+        return QRegion(path.toFillPolygon().toPolygon())
 
     def _turn(self, new_index: int, *, direction: int) -> None:
         """翻到 new_index；整页像电子书那样横向滑动切换。
@@ -449,12 +462,14 @@ class DiaryBookWindow(QWidget):
             old_layer.setGeometry(0, 0, w, h)
             old_layer.setPixmap(old_pix)
             old_layer.setScaledContents(True)
+            old_layer.setMask(self._rounded_mask(w, h, _PaperCard._RADIUS))
             old_layer.show()
             old_layer.raise_()
 
             new_layer.setGeometry(0, 0, w, h)
             new_layer.setPixmap(new_pix)
             new_layer.setScaledContents(True)
+            new_layer.setMask(self._rounded_mask(w, h, _PaperCard._RADIUS))
             # 新页先停在另一侧（与滑动方向相反）
             start_in = -dist if direction > 0 else dist
             new_layer.move(start_in, 0)
@@ -504,6 +519,7 @@ class DiaryBookWindow(QWidget):
         old_layer.setGeometry(0, 0, w, h)
         old_layer.setPixmap(old_pix)
         old_layer.setScaledContents(True)
+        old_layer.setMask(self._rounded_mask(w, h, _PaperCard._RADIUS))
         old_layer.show()
         old_layer.raise_()
         eff = QGraphicsOpacityEffect(old_layer)
