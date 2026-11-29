@@ -96,5 +96,60 @@ class DiaryBookWindowTest(unittest.TestCase):
         self.assertEqual(len(seen), 1)
 
 
+@unittest.skipIf(QApplication is None, "需要 PySide6")
+class DiaryBookFlipAnimTest(unittest.TestCase):
+    """翻页动效：翻页后索引/正文切换，且动效层被激活。"""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+
+    def _make(self, **kw):
+        from pet.companion.diary_window import DiaryBookWindow
+
+        return DiaryBookWindow(_diaries(), **kw)
+
+    def test_turn_changes_index_and_body(self):
+        w = self._make(index=0)
+        try:
+            w.show()
+            self.app.processEvents()
+            w._go_next()
+            self.assertEqual(w._index, 1)
+            self.assertIn("第二篇", w._body.toPlainText())
+            self.assertEqual(w._pager.text(), "2 / 3")
+        finally:
+            w.close()
+
+    def test_prev_at_first_does_nothing(self):
+        w = self._make(index=0)
+        try:
+            w.show()
+            self.app.processEvents()
+            w._go_prev()
+            self.assertEqual(w._index, 0)
+        finally:
+            w.close()
+
+    def test_turn_starts_flip_layer(self):
+        w = self._make(index=0)
+        try:
+            w.show()
+            self.app.processEvents()
+            w._go_next()
+            # 动效层应被显示（截图滑走）或在结束后被隐藏；此处断言动效对象已建立
+            self.assertIsNotNone(w._flip_anim)
+        finally:
+            w.close()
+
+    def test_show_day_no_op_same(self):
+        w = self._make(index=1)
+        try:
+            w.show_day("2026-11-28")
+            self.assertEqual(w._index, 1)
+        finally:
+            w.close()
+
+
 if __name__ == "__main__":
     unittest.main()

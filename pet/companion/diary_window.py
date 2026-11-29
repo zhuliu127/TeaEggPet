@@ -20,7 +20,14 @@ from datetime import date, datetime
 from pathlib import Path
 from typing import Callable
 
-from PySide6.QtCore import QPoint, QRectF, Qt
+from PySide6.QtCore import (
+    QEasingCurve,
+    QPoint,
+    QParallelAnimationGroup,
+    QPropertyAnimation,
+    QRectF,
+    Qt,
+)
 from PySide6.QtGui import (
     QColor,
     QFont,
@@ -33,6 +40,7 @@ from PySide6.QtGui import (
 )
 from PySide6.QtWidgets import (
     QFrame,
+    QGraphicsOpacityEffect,
     QHBoxLayout,
     QLabel,
     QPushButton,
@@ -46,8 +54,11 @@ log = logging.getLogger(__name__)
 
 _WEEKDAYS = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"]
 
-_PAPER_PATH = Path(__file__).resolve().parent / "assets" / "diary_paper.png"
+_ASSETS = Path(__file__).resolve().parent / "assets"
+_PAPER_PATH = _ASSETS / "diary_paper.png"
+_STICKER_DIR = _ASSETS / "stickers"
 _PAPER_CACHE: QPixmap | None = None
+_STICKER_CACHE: dict[str, QPixmap | None] = {}
 
 
 def _paper_pixmap() -> QPixmap | None:
@@ -63,14 +74,31 @@ def _paper_pixmap() -> QPixmap | None:
     return _PAPER_CACHE or None
 
 
+def _sticker(name: str) -> QPixmap | None:
+    """加载一张透明贴纸（带缓存）；缺失返回 None。"""
+    if name in _STICKER_CACHE:
+        return _STICKER_CACHE[name]
+    pm: QPixmap | None = None
+    try:
+        p = _STICKER_DIR / f"{name}_t.png"
+        cand = QPixmap(str(p)) if p.exists() else QPixmap()
+        pm = cand if not cand.isNull() else None
+    except Exception:  # noqa: BLE001
+        pm = None
+    _STICKER_CACHE[name] = pm
+    return pm
+
+
 class _PaperCard(QFrame):
-    """把整页纸纹理圆角裁剪后当作背景画出来（无纹理则退成纯米黄）。"""
+    """把整页纸纹理圆角裁剪后当作背景画出来（无纹理则退成纯米黄），
+    并在纸面上点缀几张 AI 生成的贴纸（鲸鱼 logo、蓝色大肥鱼、气泡小物）。"""
 
     _RADIUS = 16.0
 
     def paintEvent(self, event):  # noqa: N802
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
         rect = QRectF(self.rect())
         path = QPainterPath()
         path.addRoundedRect(rect.adjusted(0.5, 0.5, -0.5, -0.5),
@@ -81,6 +109,8 @@ class _PaperCard(QFrame):
             painter.drawPixmap(self.rect(), pm)
         else:
             painter.fillRect(rect, QColor("#fbf6e9"))
+        # —— 纸面上的装饰贴纸 ——
+        self._paint_stickers(painter, rect)
         painter.setClipping(False)
         # 描边
         pen = painter.pen()
@@ -89,6 +119,75 @@ class _PaperCard(QFrame):
         painter.setPen(pen)
         painter.setBrush(Qt.BrushStyle.NoBrush)
         painter.drawPath(path)
+        painter.end()
+
+    def _paint_stickers(self, painter: QPainter, rect: QRectF) -> None:
+        w, h = rect.width(), rect.height()
+        painter.save()
+
+        def draw(name, cx, cy, box, opacity):
+            pix = _sticker(name)
+            if pix is None:
+                return
+            painter.setOpacity(opacity)
+            pw, ph = pix.width(), pix.height()
+            scale = min(box / pw, box / ph) if pw and ph else 0
+            tw, th = int(pw * scale), int(ph * scale)
+            if tw <= 0 or th <= 0:
+                painter.setOpacity(1.0)
+                return
+            pm2 = pix.scaled(tw, th, Qt.AspectRatioMode.KeepAspectRatio,
+                             Qt.TransformationMode.SmoothTransformation)
+            painter.drawPixmap(int(cx - tw / 2), int(cy - th / 2), pm2)
+            painter.setOpacity(1.0)
+
+        # 右上角：鲸鱼 logo（贴着纸边）
+        draw("whale_logo", w - 42, 54, 84, 0.92)
+        # 右下角：气泡小物集合，淡淡的
+        draw("bubble_deco", w - 50, h - 96, 84, 0.5)
+        painter.restore()
+
+
+class _StickerOverlay(QWidget):
+    """覆盖在纸面内容之上、只画贴纸的透明层（不吃鼠标事件）。
+
+    内容控件（标题/正文/按钮）会盖住纸面 paintEvent 里的像素，所以把
+    「浮在最上层」的那两张贴纸放到这个透明覆盖层里画。
+    """
+
+    def __init__(self, parent: QWidget) -> None:
+        super().__init__(parent)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        self.setAttribute(Qt.WidgetAttribute.WA_NoSystemBackground, True)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+
+    def paintEvent(self, event):  # noqa: N802
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+        w, h = self.width(), self.height()
+        painter.save()
+
+        def draw(name, cx, cy, box, opacity):
+            pix = _sticker(name)
+            if pix is None:
+                return
+            painter.setOpacity(opacity)
+            pw, ph = pix.width(), pix.height()
+            scale = min(box / pw, box / ph) if pw and ph else 0
+            tw, th = int(pw * scale), int(ph * scale)
+            if tw <= 0 or th <= 0:
+                painter.setOpacity(1.0)
+                return
+            pm2 = pix.scaled(tw, th, Qt.AspectRatioMode.KeepAspectRatio,
+                             Qt.TransformationMode.SmoothTransformation)
+            painter.drawPixmap(int(cx - tw / 2), int(cy - th / 2), pm2)
+            painter.setOpacity(1.0)
+
+        # 左下角：蓝色大肥鱼娘，浮在纸面上（正文是透明底，透出来）
+        draw("fish_girl", 58, h - 104, 104, 0.98)
+        painter.restore()
         painter.end()
 
 
@@ -210,8 +309,31 @@ class DiaryBookWindow(QWidget):
         bottom.addWidget(close)
         lay.addLayout(bottom)
 
+        # —— 浮在最上层的贴纸覆盖层（蓝色大肥鱼娘）——
+        self._sticker_overlay = _StickerOverlay(card)
+        self._sticker_overlay.setGeometry(card.rect())
+        self._sticker_overlay.raise_()
+
+        # —— 翻页动效用的临时层（截图 + 滑动淡出）——
+        self._flip_layer = QLabel(card)
+        self._flip_layer.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        self._flip_layer.setStyleSheet("background: transparent;")
+        self._flip_layer.hide()
+        self._flip_anim: QParallelAnimationGroup | None = None
+        self._flip_label_opacity: QGraphicsOpacityEffect | None = None
+
         self.adjustSize()
         self._render()
+
+    def resizeEvent(self, event) -> None:  # noqa: N802
+        super().resizeEvent(event)
+        try:
+            card = self._sticker_overlay.parentWidget()
+            if card is not None:
+                self._sticker_overlay.setGeometry(card.rect())
+                self._sticker_overlay.raise_()
+        except Exception:  # noqa: BLE001
+            pass
 
     # ---------------------------------------------------------------- 渲染
     def _empty_view(self) -> None:
@@ -253,22 +375,86 @@ class DiaryBookWindow(QWidget):
     # ---------------------------------------------------------------- 翻页
     def _go_prev(self) -> None:
         if self._index > 0:
-            self._index -= 1
-            self._render()
+            self._turn(self._index - 1, direction=-1)
 
     def _go_next(self) -> None:
         if self._index < len(self._diaries) - 1:
-            self._index += 1
-            self._render()
+            self._turn(self._index + 1, direction=1)
+
+    def _turn(self, new_index: int, *, direction: int) -> None:
+        """翻到 new_index；带一段「旧页滑走 + 淡出」的翻页动效。
+
+        direction: -1 = 往前翻(旧页向右滑走)，+1 = 往后翻(旧页向左滑走)。
+        动效期间用当前页的截图盖在正文区上滑走，底下已经是新页内容。
+        """
+        if new_index == self._index:
+            return
+        body = self._body
+        # 截当前正文区（新页内容在 _render 后才会出现，所以先截）
+        pix = body.grab() if body.isVisible() else None
+        self._index = new_index
+        self._render()
+        if pix is None or pix.isNull():
+            return
+        self._play_flip(pix, body, direction)
+
+    def _play_flip(self, pix: QPixmap, body: QWidget, direction: int) -> None:
+        layer = self._flip_layer
+        # 位置对齐正文区（相对所在的 card）
+        card = layer.parentWidget()
+        if card is None:
+            return
+        top_left = body.mapTo(card, QPoint(0, 0))
+        layer.setGeometry(top_left.x(), top_left.y(), body.width(), body.height())
+        layer.setPixmap(pix)
+        layer.setScaledContents(True)
+        layer.show()
+        layer.raise_()
+
+        eff = QGraphicsOpacityEffect(layer)
+        layer.setGraphicsEffect(eff)
+        self._flip_label_opacity = eff
+
+        dist = int(body.width() * 0.42) * (1 if direction < 0 else -1)
+        start_pos = layer.pos()
+        anim_pos = QPropertyAnimation(layer, b"pos", layer)
+        anim_pos.setDuration(230)
+        anim_pos.setStartValue(start_pos)
+        anim_pos.setEndValue(start_pos + QPoint(dist, 0))
+        anim_pos.setEasingCurve(QEasingCurve.Type.OutCubic)
+
+        anim_op = QPropertyAnimation(eff, b"opacity", layer)
+        anim_op.setDuration(230)
+        anim_op.setStartValue(1.0)
+        anim_op.setEndValue(0.0)
+        anim_op.setEasingCurve(QEasingCurve.Type.InCubic)
+
+        group = QParallelAnimationGroup(layer)
+        group.addAnimation(anim_pos)
+        group.addAnimation(anim_op)
+
+        def _done():
+            try:
+                layer.hide()
+                layer.clear()
+                layer.move(start_pos)
+            except Exception:  # noqa: BLE001
+                pass
+            self._flip_anim = None
+
+        group.finished.connect(_done)
+        self._flip_anim = group
+        group.start()
 
     def show_day(self, key: str) -> None:
         """翻到指定某天（找不到就保持当前页）。"""
         for i, d in enumerate(self._diaries):
             if str(d.get("date")) == str(key):
-                self._index = i
-                self._render()
+                if i != self._index:
+                    self._index = i
+                    self._render()
                 return
-        # 找不到就按日期插到正确位置也没意义（数据本身是实时的），保持现状
+        # 找不到就保持现状（数据是实时的）
 
     # ---------------------------------------------------------------- 交互
     def mousePressEvent(self, event: QMouseEvent) -> None:  # noqa: N802
