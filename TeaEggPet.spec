@@ -10,6 +10,7 @@ _datas = [
     ('pet/menu_templates', 'pet/menu_templates'),
     ('pet/persona_presets', 'pet/persona_presets'),
     ('pet/companion/prompts', 'pet/companion/prompts'),
+    ('pet/companion/assets', 'pet/companion/assets'),
     ('LICENSE', '.'),
     ('THIRD_PARTY_NOTICES.md', '.'),
     # 角色包清单：内置一份，首次启动自举默认角色（下载角色素材）时无需先联网

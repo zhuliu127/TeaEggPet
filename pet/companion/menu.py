@@ -86,6 +86,16 @@ def add_selfie(menu, pet=None):
     return add_action(menu, label, "image", _trigger, close_on_trigger=True)
 
 
+def add_diary(menu, pet=None):
+    """「看看最近的日记」：翻页查看她写过的日记（日记本窗口）。"""
+    from ..context_menus.shared import add_action
+
+    def _trigger():
+        runtime.show_diary()
+
+    return add_action(menu, "看看最近的日记", "book", _trigger, close_on_trigger=True)
+
+
 def add_companion_submenu(menu, pet=None):
     """「陪伴扩展」子菜单：日程、设置、照片目录。"""
     from ..context_menus.shared import add_action, add_submenu
@@ -176,6 +186,7 @@ def add_companion_submenu(menu, pet=None):
     if key:
         selfie_label += f"　[{key}]"
     add_action(sub, selfie_label, "image", _selfie, close_on_trigger=True)
+    add_action(sub, "看看最近的日记", "book", lambda: runtime.show_diary(), close_on_trigger=True)
     add_action(sub, "看看今天在干什么", "plan", _today_plan, close_on_trigger=True)
     add_action(sub, "重新想想今天", "refresh", _make_today, close_on_trigger=True)
     add_action(sub, "想想明天", "refresh", _make_tomorrow, close_on_trigger=True)

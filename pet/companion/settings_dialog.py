@@ -1574,8 +1574,10 @@ class CompanionSettingsDialog(QDialog):
         self.emotion_feed_btn.clicked.connect(lambda: self._bump_emotion("feed"))
         self.diary_write_btn = QPushButton("写今天的日记")
         self.diary_write_btn.clicked.connect(self._write_today_diary)
+        self.diary_view_btn = QPushButton("看看最近的日记")
+        self.diary_view_btn.clicked.connect(lambda: runtime.show_diary())
         for b in (self.emotion_refresh_btn, self.emotion_headpat_btn,
-                  self.emotion_feed_btn, self.diary_write_btn):
+                  self.emotion_feed_btn, self.diary_write_btn, self.diary_view_btn):
             row.addWidget(b)
         row.addStretch(1)
         card2.add_widget(self._wrap(row))
@@ -1618,12 +1620,10 @@ class CompanionSettingsDialog(QDialog):
             if svc is None:
                 QMessageBox.information(self, "日记", "日记服务未初始化（先在「保存」里开启日记）")
                 return
-            store_eng = runtime.emotion_engine()
             rec = svc.write(force=True)
             if rec:
-                QMessageBox.information(
-                    self, "已写今天的日记",
-                    f"{rec.get('date', '')}：\n\n{rec.get('body', '')}")
+                # 写完像自拍照片一样弹出「日记本」，翻到今天
+                runtime.show_diary(rec.get("date"))
             else:
                 QMessageBox.information(self, "日记", "这次没写出内容，稍后再试。")
         except Exception as exc:  # noqa: BLE001

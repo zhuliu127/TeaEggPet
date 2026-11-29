@@ -19,6 +19,7 @@ _emotion = None
 _diary = None
 _emotion_hooked = False
 _diary_timer = None
+_diary_window = None
 
 
 def attach(app) -> None:
@@ -330,6 +331,56 @@ def diary_service():
     return _diary_service()
 
 
+def show_diary(day_key: str | None = None) -> None:
+    """弹出「日记本」窗口，翻到某天（默认最近一篇 = 今天/最后一篇）。
+
+    * 单例：已经开着就翻到那天并置顶，不重复开一堆窗口。
+    * 复用自拍照片窗的定位方式：贴着桌宠上方、置顶、无边框、可拖动。
+    """
+    global _diary_window
+    svc = _diary_service()
+    if svc is None:
+        bubble("日记服务还没准备好，先在「陪伴扩展设置」里开启每日日记～", 6000)
+        return
+    try:
+        diaries = svc.list_all()
+    except Exception:  # noqa: BLE001
+        log.debug("读取日记列表失败", exc_info=True)
+        diaries = []
+
+    from .diary_window import DiaryBookWindow, place_near_anchor
+
+    # 复用已开的窗口
+    if _diary_window is not None:
+        try:
+            if not _diary_window.isVisible():
+                _diary_window.show()
+            _diary_window._diaries = [d for d in diaries if isinstance(d, dict)]  # 刷新数据
+            if day_key:
+                _diary_window.show_day(day_key)
+            elif _diary_window._diaries:
+                _diary_window._index = len(_diary_window._diaries) - 1
+                _diary_window._render()
+            _diary_window.raise_()
+            _diary_window.activateWindow()
+            return
+        except RuntimeError:
+            _diary_window = None  # C++ 侧已销毁，重建
+
+    def _forget(widget):
+        global _diary_window
+        if _diary_window is widget:
+            _diary_window = None
+
+    window = DiaryBookWindow(diaries, on_closed=_forget)
+    if day_key:
+        window.show_day(day_key)
+    _diary_window = window
+    place_near_anchor(window, bubble_host())
+    window.show()
+    window.raise_()
+
+
 def _start_diary(app) -> None:
     """启动时补写错过的日记，并起个定时器「到点写今天」。"""
     global _diary_timer
@@ -368,9 +419,24 @@ def _start_diary(app) -> None:
 
 def _safe_catch_up(svc) -> None:
     try:
-        svc.catch_up()
+        n = svc.catch_up()
     except Exception:  # noqa: BLE001
         log.debug("补写日记失败", exc_info=True)
+        return
+    # 补写完成：像自拍照片一样「弹出日记本」，翻到最近一篇。补写在后台线程里跑，
+    # 建窗口/动界面必须回主线程——用 QTimer.singleShot(0, ...) 抛回去。
+    if n:
+        _pop_diary_on_ui(svc.today_key())
+
+
+def _pop_diary_on_ui(day_key: str | None = None) -> None:
+    """把「弹出日记本」安排到主线程执行（后台线程里不能直接建窗口）。"""
+    try:
+        from PySide6.QtCore import QTimer
+
+        QTimer.singleShot(0, lambda: show_diary(day_key))
+    except Exception:  # noqa: BLE001
+        log.debug("安排弹出日记本失败", exc_info=True)
 
 
 def _safe_maybe_write_today() -> None:
@@ -385,7 +451,10 @@ def _safe_maybe_write_today() -> None:
         hh, mm = (svc.due_time().split(":") + ["0"])[:2]
         due = now.replace(hour=int(hh), minute=int(mm), second=0, microsecond=0)
         if now >= due:
-            svc.maybe_write_today()
+            rec = svc.maybe_write_today()
+            # 这一次真的写出来了（之前没写过）：像自拍照片一样弹出日记本
+            if rec:
+                show_diary(rec.get("date"))
     except Exception:  # noqa: BLE001
         log.debug("到点写日记失败", exc_info=True)
 
@@ -907,7 +976,13 @@ def open_library(parent=None, *, topmost: bool = True, on_closed=None) -> None:
 
 
 def shutdown() -> None:
-    global _service, _settings_dialog, _library_dialog, _proactive, _voice_assistant
+    global _service, _settings_dialog, _library_dialog, _proactive, _voice_assistant, _diary_window
+    if _diary_window is not None:
+        try:
+            _diary_window.close()
+        except Exception:
+            log.debug("关闭日记本窗口失败", exc_info=True)
+        _diary_window = None
     if _voice_assistant is not None:
         try:
             _voice_assistant.stop()

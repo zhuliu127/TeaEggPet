@@ -7,6 +7,7 @@
     {"type": "action", "id": "chat", "visible": true, "section": "interaction"},
     {"type": "action", "id": "go_walk", "visible": true, "section": "interaction"},
     {"type": "action", "id": "selfie", "visible": true, "section": "interaction"},
+    {"type": "action", "id": "diary", "visible": true, "section": "interaction"},
     {"type": "action", "id": "companion", "visible": true, "section": "interaction"},
     {"type": "action", "id": "look_screen", "visible": true, "section": "interaction"},
     {"type": "action", "id": "screen_capture", "visible": true, "section": "interaction"},

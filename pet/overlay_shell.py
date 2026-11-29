@@ -4589,6 +4589,7 @@ class OverlayShell(QObject):
         walk = add_tray_action(sub, self._companion_walk_label(), self._tray_toggle_walk)
         self._companion_walk_action = walk   # 切换溜达后刷新文案用（菜单不重建）
         add_tray_action(sub, "发一张自拍（按此刻的日程）", self._tray_take_selfie)
+        add_tray_action(sub, "看看最近的日记", self._tray_show_diary)
         add_tray_action(sub, "素材库与关键词…", self._tray_open_library)
         add_tray_action(sub, "陪伴扩展设置…", self._tray_open_companion_settings)
         return walk
@@ -4624,6 +4625,17 @@ class OverlayShell(QObject):
             self.show_bubble("陪伴扩展还没启动好，稍等一下再点～", duration_ms=5000)
             return
         svc.take_selfie("manual")
+
+    def _tray_show_diary(self) -> None:
+        try:
+            from .companion import runtime as companion_runtime
+
+            if companion_runtime.diary_service() is None:
+                self.show_bubble("日记还没开，先在陪伴扩展设置里打开～", duration_ms=5000)
+                return
+            companion_runtime.show_diary()
+        except Exception:  # noqa: BLE001
+            logging.exception("overlay: 托盘打开日记本失败")
 
     def _tray_open_library(self) -> None:
         try:

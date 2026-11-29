@@ -71,6 +71,7 @@ def test_tray_has_companion_submenu_with_four_items(monkeypatch):
     assert texts == [
         "出去溜达（回来发自拍）",
         "发一张自拍（按此刻的日程）",
+        "看看最近的日记",
         "素材库与关键词…",
         "陪伴扩展设置…",
     ]

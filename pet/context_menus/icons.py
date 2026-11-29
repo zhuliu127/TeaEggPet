@@ -283,6 +283,14 @@ def vector_menu_icon(menu: QMenu, name: str, size: int | None = None) -> QIcon:
         painter.drawLine(QPointF(5.0, 5.5), QPointF(11.0, 5.5))
         painter.drawLine(QPointF(5.0, 8.5), QPointF(11.0, 8.5))
         painter.drawLine(QPointF(5.0, 11.5), QPointF(9.0, 11.5))
+    elif name in ("book", "diary"):
+        # 一本翻开的日记本：左右两页 + 中缝
+        painter.drawRoundedRect(QRectF(1.5, 3.0, 13.0, 10.0), 1.4, 1.4)
+        painter.drawLine(QPointF(8.0, 3.0), QPointF(8.0, 13.0))
+        painter.drawLine(QPointF(3.6, 6.0), QPointF(6.6, 6.0))
+        painter.drawLine(QPointF(3.6, 8.4), QPointF(6.6, 8.4))
+        painter.drawLine(QPointF(9.4, 6.0), QPointF(12.4, 6.0))
+        painter.drawLine(QPointF(9.4, 8.4), QPointF(12.4, 8.4))
     elif name == "settings":
         gear = QPolygonF()
         for index in range(24):

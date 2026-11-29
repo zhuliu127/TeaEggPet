@@ -127,6 +127,7 @@ ACTION_ICONS = {
     "voice_chime_now": "chat", "voice_chime_toggle": "chat",
     "divination_draw": "todo",
     "festival_now": "todo", "festival_toggle": "todo",
+    "diary": "book",
 }
 
 CUSTOM_ICON_CHOICES = (
@@ -137,6 +138,7 @@ CUSTOM_ICON_CHOICES = (
     ("隐藏", "hide"), ("应用", "application"), ("余额", "balance"),
     ("清除", "clear"), ("网页", "web"), ("下载", "download"), ("更新", "update"),
     ("自动化", "automation"), ("设置", "settings"), ("待办", "todo"),
+    ("日记", "book"),
 )
 
 
@@ -203,6 +205,13 @@ def _build_selfie(menu, pet):
     from ..companion import menu as companion_menu
 
     return companion_menu.add_selfie(menu, pet)
+
+
+def _build_diary(menu, pet):
+    """「看看最近的日记」：翻页查看她写过的日记（陪伴扩展）。"""
+    from ..companion import menu as companion_menu
+
+    return companion_menu.add_diary(menu, pet)
 
 
 def _build_companion(menu, pet):
@@ -325,6 +334,7 @@ class MenuActionRegistry:
             "chat": MenuActionSpec(_build_chat, _callback_available("on_open_chat")),
             "go_walk": MenuActionSpec(_build_go_walk),
             "selfie": MenuActionSpec(_build_selfie),
+            "diary": MenuActionSpec(_build_diary),
             "companion": MenuActionSpec(_build_companion),
             "look_screen": MenuActionSpec(add_look_screen, _callback_available("on_look_screen")),
             # 「截图」单一入口（框选识屏）：动作在覆盖层松手后的动作条上选，
