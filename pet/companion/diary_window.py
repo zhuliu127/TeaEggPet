@@ -384,6 +384,30 @@ class DiaryBookWindow(QWidget):
         if self._index < len(self._diaries) - 1:
             self._turn(self._index + 1, direction=1)
 
+    def _grab_rounded(self, card: QWidget, radius: float) -> QPixmap:
+        """给卡片拍一张整页快照，并把四角裁成圆角（与纸面圆角一致）。
+
+        直接 ``card.grab()`` 得到的是矩形位图，翻页时四角会露出 90°。这里在
+        透明的目标位图上用圆角 ``QPainterPath`` 裁剪后画上去，翻页过程中四角
+        就是圆角。
+        """
+        src = card.grab()
+        if src.isNull():
+            return src
+        w, h = src.width(), src.height()
+        out = QPixmap(w, h)
+        out.setDevicePixelRatio(src.devicePixelRatio())
+        out.fill(Qt.GlobalColor.transparent)
+        painter = QPainter(out)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        path = QPainterPath()
+        dpr = src.devicePixelRatio() or 1.0
+        path.addRoundedRect(QRectF(0, 0, w / dpr, h / dpr), radius, radius)
+        painter.setClipPath(path)
+        painter.drawPixmap(0, 0, src)
+        painter.end()
+        return out
+
     def _turn(self, new_index: int, *, direction: int) -> None:
         """翻到 new_index；整页像电子书那样横向滑动切换。
 
@@ -401,13 +425,15 @@ class DiaryBookWindow(QWidget):
             self._index = new_index
             self._render()
             return
-        # 1) 截旧页整页
-        old_pix = card.grab()
+        # 1) 截旧页整页（圆角裁剪，翻页时四角也是圆的）
+        old_pix = self._grab_rounded(card, _PaperCard._RADIUS)
         # 2) 渲染新页并截新页整页
         self._index = new_index
         self._render()
         card = self._flip_layer.parentWidget()  # 重新取（render 不会重建 card）
-        new_pix = card.grab() if card is not None else None
+        new_pix = (
+            self._grab_rounded(card, _PaperCard._RADIUS) if card is not None else None
+        )
         if old_pix.isNull():
             return
         self._play_flip(old_pix, new_pix, card, direction)
