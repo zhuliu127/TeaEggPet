@@ -15,6 +15,10 @@ _settings_dialog = None
 _library_dialog = None
 _store = None
 _chat_voice_hooked = False
+_emotion = None
+_diary = None
+_emotion_hooked = False
+_diary_timer = None
 
 
 def attach(app) -> None:
@@ -33,6 +37,8 @@ def attach(app) -> None:
             _start_tts_warmup(app)
             _start_voice_assistant(app)
             _hook_chat_schedule()
+            _start_emotion(app)
+            _start_diary(app)
             log.info("陪伴扩展已就绪")
         except Exception:
             log.exception("陪伴扩展初始化失败（溜达功能不可用）")
@@ -193,6 +199,195 @@ def _start_schedule_bootstrap(app) -> None:
         QTimer.singleShot(2500, lambda: bootstrap.ensure_today(app))
     except Exception:
         log.exception("日程自检初始化失败")
+
+
+def _emotion_engine():
+    """进程级情绪引擎（懒建，落盘到 <companion>/emotion/）。"""
+    global _emotion
+    if _emotion is None:
+        store = companion_store()
+        if store is None:
+            return None
+        try:
+            from .emotion import EmotionEngine
+
+            _emotion = EmotionEngine(store)
+        except Exception:  # noqa: BLE001
+            log.debug("创建情绪引擎失败", exc_info=True)
+            return None
+    return _emotion
+
+
+def emotion_engine():
+    """给设置页/日记用的情绪引擎访问点。"""
+    return _emotion_engine()
+
+
+def reload_emotion_diary(app=None) -> None:
+    """设置页保存后调用：按最新开关重新挂接情绪/日记（关掉时停止定时器）。"""
+    global _diary_timer
+    try:
+        _start_emotion(app or _app)
+    except Exception:  # noqa: BLE001
+        log.debug("重载情绪失败", exc_info=True)
+    store = companion_store()
+    enabled = bool(store.get("companion_diary_enabled", True)) if store is not None else True
+    try:
+        if enabled:
+            _start_diary(app or _app)
+        elif _diary_timer is not None:
+            _diary_timer.stop()
+            _diary_timer = None
+    except Exception:  # noqa: BLE001
+        log.debug("重载日记失败", exc_info=True)
+
+
+def _emotion_tone_provider() -> str:
+    """把当前情绪压成几行语气提示，注入对话 system（只调语气，不动事实）。"""
+    store = companion_store()
+    if store is None or not bool(store.get("companion_emotion_inject_tone", True)):
+        return ""
+    if not bool(store.get("companion_emotion_enabled", True)):
+        return ""
+    eng = _emotion_engine()
+    if eng is None:
+        return ""
+    try:
+        return eng.tone_hint()
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def _start_emotion(app) -> None:
+    """接入「AI 对话说的话 → 情绪」，并把情绪语气注入对话。"""
+    global _emotion_hooked
+    store = companion_store()
+    if store is not None and (not bool(store.get("companion_emotion_enabled", True))
+                              or not bool(store.get("companion_emotion_inject_tone", True))):
+        # 情绪关 / 语气注入关：撤掉对话里的语气注入
+        try:
+            from ..chat import prompt as chat_prompt
+
+            chat_prompt.set_companion_emotion_context(None)
+        except Exception:  # noqa: BLE001
+            pass
+        if store is not None and not bool(store.get("companion_emotion_enabled", True)):
+            _emotion_engine()
+            return
+    eng = _emotion_engine()
+    if eng is None:
+        return
+    # 1) 情绪语气注入对话（复用日程同款 provider 机制）
+    try:
+        from ..chat import prompt as chat_prompt
+
+        chat_prompt.set_companion_emotion_context(_emotion_tone_provider)
+    except Exception:  # noqa: BLE001
+        log.debug("情绪语气注入对话失败（对话仍可用）", exc_info=True)
+    # 2) 一轮对话完成 → 情绪 ingests（读双方说的话），只看最近这段上下文
+    if _emotion_hooked:
+        return
+    try:
+        from ..chat.service import ChatService
+
+        def _on_turn(user_text: str, reply_text: str) -> None:
+            if not bool(store.get("companion_emotion_enabled", True)):
+                return
+            e = _emotion_engine()
+            if e is None:
+                return
+            try:
+                e.ingest(user_text or "", reply_text or "")
+            except Exception:  # noqa: BLE001
+                log.debug("情绪 ingest 失败", exc_info=True)
+
+        ChatService.register_global_turn(_on_turn)
+        _emotion_hooked = True
+        log.info("情绪引擎已接入 AI 对话（她的话会影响心情，心情再影响语气）")
+    except Exception:  # noqa: BLE001
+        log.debug("挂接情绪 turn listener 失败", exc_info=True)
+
+
+def _diary_service():
+    """进程级日记服务（懒建，落盘到 <companion>/diary/）。"""
+    global _diary
+    if _diary is None:
+        store = companion_store()
+        if store is None:
+            return None
+        try:
+            from .diary import DiaryService
+
+            _diary = DiaryService(store, _emotion_engine())
+        except Exception:  # noqa: BLE001
+            log.debug("创建日记服务失败", exc_info=True)
+            return None
+    return _diary
+
+
+def diary_service():
+    """给设置页看的日记服务访问点。"""
+    return _diary_service()
+
+
+def _start_diary(app) -> None:
+    """启动时补写错过的日记，并起个定时器「到点写今天」。"""
+    global _diary_timer
+    store = companion_store()
+    if store is None or not bool(store.get("companion_diary_enabled", True)):
+        return
+    svc = _diary_service()
+    if svc is None:
+        return
+    # 1) 补写（后台线程，避免首次开机拉模型卡启动）
+    if bool(store.get("companion_diary_catch_up", True)):
+        try:
+            import threading
+
+            threading.Thread(target=lambda: _safe_catch_up(svc), name="diary-catch-up",
+                             daemon=True).start()
+        except Exception:  # noqa: BLE001
+            log.debug("启动补写日记线程失败", exc_info=True)
+    # 2) 定时器：每 5 分钟看一次「到点没、今天写没写」
+    try:
+        from PySide6.QtCore import QTimer
+
+        if _diary_timer is not None:
+            try:
+                _diary_timer.stop()
+            except Exception:  # noqa: BLE001
+                pass
+        _diary_timer = QTimer()
+        _diary_timer.setInterval(5 * 60 * 1000)
+        _diary_timer.timeout.connect(lambda: _safe_maybe_write_today())
+        _diary_timer.start()
+        log.info("日记定时器已启动（每天 %s 写今天的日记）", svc.due_time())
+    except Exception:  # noqa: BLE001
+        log.debug("启动日记定时器失败", exc_info=True)
+
+
+def _safe_catch_up(svc) -> None:
+    try:
+        svc.catch_up()
+    except Exception:  # noqa: BLE001
+        log.debug("补写日记失败", exc_info=True)
+
+
+def _safe_maybe_write_today() -> None:
+    svc = _diary_service()
+    store = companion_store()
+    if svc is None or store is None:
+        return
+    try:
+        from datetime import datetime
+
+        now = datetime.now()
+        hh, mm = (svc.due_time().split(":") + ["0"])[:2]
+        due = now.replace(hour=int(hh), minute=int(mm), second=0, microsecond=0)
+        if now >= due:
+            svc.maybe_write_today()
+    except Exception:  # noqa: BLE001
+        log.debug("到点写日记失败", exc_info=True)
 
 
 def _start_tts_warmup(app) -> None:

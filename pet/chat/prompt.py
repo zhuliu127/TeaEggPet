@@ -108,6 +108,26 @@ def companion_section():
         return ''
 
 
+# 情绪语气：与日程同款 provider 机制，返回几行「此刻心情如何」的提示，
+# 让她的回话带点情绪色彩。空串 = 不注入（与接钩子前逐字节一致）。
+_emotion_provider = None
+
+
+def set_companion_emotion_context(provider):
+    """注册「此刻心情」的提供者：provider() -> str。传 None 取消注册。"""
+    global _emotion_provider
+    _emotion_provider = provider
+
+
+def emotion_section():
+    if _emotion_provider is None:
+        return ''
+    try:
+        return str(_emotion_provider() or '').strip()
+    except Exception:  # noqa: BLE001
+        return ''
+
+
 class PromptBuilder:
     def __init__(self,characters_root=None): self.characters_root=Path(characters_root) if characters_root else None
     def effective_system_prompt(self,settings,character_id,role_prompt=None):
@@ -155,6 +175,10 @@ class PromptBuilder:
             companion_context=companion_section()
         companion_context=str(companion_context or '').strip()
         if companion_context: system=(system+'\n\n'+companion_context).strip()
+        # 情绪语气：紧接日程之后（扮演场景不注入——那是另一段人生的语气）。
+        if not roleplay_enabled:
+            _emo=emotion_section()
+            if _emo: system=(system+'\n\n'+_emo).strip()
         if memory_payload is not None:
             memory_text=memory_payload.text
         memory_text=str(memory_text or '').strip()

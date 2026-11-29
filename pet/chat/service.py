@@ -49,6 +49,9 @@ class ChatService(QObject):
     # 进程级「回复完成」订阅（灵动岛事件动效等）：AppShell 注册一次，
     # 回调总在 GUI 线程执行（worker→本对象的链路全是 QueuedConnection）。
     _global_finished_listeners: list = []
+    # 进程级「一轮对话完成」订阅：(user_text, reply_text) 两个都带，供情绪引擎等
+    # 需要看「用户说了什么 + 她回了什么」的功能使用；不影响上面的 finished 订阅。
+    _global_turn_listeners: list = []
 
     @classmethod
     def register_global_finished(cls, callback):
@@ -59,6 +62,16 @@ class ChatService(QObject):
     def unregister_global_finished(cls, callback):
         if callback in cls._global_finished_listeners:
             cls._global_finished_listeners.remove(callback)
+
+    @classmethod
+    def register_global_turn(cls, callback):
+        if callback not in cls._global_turn_listeners:
+            cls._global_turn_listeners.append(callback)
+
+    @classmethod
+    def unregister_global_turn(cls, callback):
+        if callback in cls._global_turn_listeners:
+            cls._global_turn_listeners.remove(callback)
 
     def __init__(self,provider=None,parent=None):
         super().__init__(parent); self.provider=provider or OpenAICompatibleProvider(); self._request_id=None; self._cancel=None; self._worker=None; self._workers=set()
@@ -144,6 +157,11 @@ class ChatService(QObject):
             self.finished.emit(rid,text)
             for cb in list(type(self)._global_finished_listeners):
                 try: cb(text)
+                except Exception: pass
+            # 一轮对话完成：(用户最后一句, 她的回复)；异常一律吞掉不影响对话
+            _u = self._extract_user_text or ""
+            for cb in list(type(self)._global_turn_listeners):
+                try: cb(_u, text)
                 except Exception: pass
             self._maybe_extract_memory(text)
     def _maybe_extract_memory(self,reply_text):

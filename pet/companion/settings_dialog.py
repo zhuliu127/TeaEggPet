@@ -230,6 +230,7 @@ class CompanionSettingsDialog(QDialog):
         self.tabs.addTab(self._scrolled(self._tab_proactive()), "主动对话")
         self.tabs.addTab(self._scrolled(self._tab_voice()), "语音")
         self.tabs.addTab(self._scrolled(self._tab_assistant()), "语音助手")
+        self.tabs.addTab(self._scrolled(self._tab_emotion()), "情绪&日记")
         self.tabs.addTab(self._scrolled(self._tab_about()), "说明")
         root.addWidget(self.tabs, 1)
 
@@ -1533,6 +1534,101 @@ class CompanionSettingsDialog(QDialog):
 
         self._run_task(run, ok, self.proactive_btn, bad)
 
+    def _tab_emotion(self) -> QWidget:
+        page, outer = self._card_page()
+
+        card = self._card(outer, "情绪 & 日记",
+                          "她会因为聊天里说的话产生模拟情绪（六维状态），情绪只影响说话语气与日记基调，"
+                          "不影响事实判断、安全与权限。日记按当天的每日日程和情绪生成，一天一篇；"
+                          "哪天没开程序漏写的，下次打开会补写。")
+
+        self.emotion_enabled = QCheckBox("开启情绪（聊天内容会影响她的心情）")
+        card.add_row("情绪", self.emotion_enabled)
+
+        self.emotion_inject_tone = QCheckBox("让情绪影响她说话的语气（只调语气，不改事实）")
+        card.add_row("语气", self.emotion_inject_tone)
+
+        self.diary_enabled = QCheckBox("开启每日日记")
+        card.add_row("日记", self.diary_enabled)
+
+        self.diary_time = QTimeEdit()
+        self.diary_time.setDisplayFormat("HH:mm")
+        card.add_row("每天几点写", self.diary_time)
+
+        self.diary_catch_up = QCheckBox("启动时补写漏写的日记")
+        card.add_row("补写", self.diary_catch_up)
+
+        # ---- 当前情绪 + 手动操作 ----
+        card2 = self._card(outer, "当前状态")
+        self.emotion_status = QLabel("情绪引擎未初始化")
+        self.emotion_status.setWordWrap(True)
+        card2.add_widget(self.emotion_status)
+
+        row = QHBoxLayout()
+        self.emotion_refresh_btn = QPushButton("刷新心情")
+        self.emotion_refresh_btn.clicked.connect(self._refresh_emotion_status)
+        self.emotion_headpat_btn = QPushButton("摸摸头")
+        self.emotion_headpat_btn.setObjectName("accentGhost")
+        self.emotion_headpat_btn.clicked.connect(lambda: self._bump_emotion("headpat"))
+        self.emotion_feed_btn = QPushButton("投喂")
+        self.emotion_feed_btn.clicked.connect(lambda: self._bump_emotion("feed"))
+        self.diary_write_btn = QPushButton("写今天的日记")
+        self.diary_write_btn.clicked.connect(self._write_today_diary)
+        for b in (self.emotion_refresh_btn, self.emotion_headpat_btn,
+                  self.emotion_feed_btn, self.diary_write_btn):
+            row.addWidget(b)
+        row.addStretch(1)
+        card2.add_widget(self._wrap(row))
+
+        card2.add_widget(settings_theme.hint_label(
+            "日记存在程序数据目录的 companion/diary/ 里，一天一个 JSON 文件。\n"
+            "「摸摸头」「投喂」可以手动给她一点好心情。"
+        ))
+        return page
+
+    def _refresh_emotion_status(self) -> None:
+        try:
+            eng = runtime.emotion_engine()
+            if eng is None:
+                self.emotion_status.setText("情绪引擎未初始化（先在「保存」里开启情绪）")
+                return
+            snap = eng.snapshot()
+            st = snap.get("state", {})
+            names = {"valence": "愉快", "arousal": "唤醒", "dominance": "掌控",
+                     "engagement": "投入", "stress": "压力", "affinity": "亲近"}
+            parts = "  ".join(f"{names[d]} {st.get(d, 0):.0f}" for d in names)
+            self.emotion_status.setText(
+                f"当前心情：{snap.get('label', '平稳')}\n{parts}\n（模拟情绪，只影响语气）")
+        except Exception:  # noqa: BLE001
+            self.emotion_status.setText("读取情绪状态失败")
+
+    def _bump_emotion(self, kind: str) -> None:
+        try:
+            eng = runtime.emotion_engine()
+            if eng is None:
+                return
+            eng.bump(kind, 1.0)
+            self._refresh_emotion_status()
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _write_today_diary(self) -> None:
+        try:
+            svc = runtime.diary_service()
+            if svc is None:
+                QMessageBox.information(self, "日记", "日记服务未初始化（先在「保存」里开启日记）")
+                return
+            store_eng = runtime.emotion_engine()
+            rec = svc.write(force=True)
+            if rec:
+                QMessageBox.information(
+                    self, "已写今天的日记",
+                    f"{rec.get('date', '')}：\n\n{rec.get('body', '')}")
+            else:
+                QMessageBox.information(self, "日记", "这次没写出内容，稍后再试。")
+        except Exception as exc:  # noqa: BLE001
+            QMessageBox.warning(self, "写日记失败", str(exc))
+
     def _tab_about(self) -> QWidget:
         page, outer = self._card_page()
         card = self._card(outer, "关于陪伴扩展")
@@ -1765,6 +1861,21 @@ class CompanionSettingsDialog(QDialog):
         # 打开对话框就显示当前实际在用的模型
         self._refresh_model_current()
 
+        # ---- 情绪 & 日记 ----
+        self.emotion_enabled.setChecked(bool(t.get("companion_emotion_enabled", True)))
+        self.emotion_inject_tone.setChecked(bool(t.get("companion_emotion_inject_tone", True)))
+        self.diary_enabled.setChecked(bool(t.get("companion_diary_enabled", True)))
+        self.diary_catch_up.setChecked(bool(t.get("companion_diary_catch_up", True)))
+        dh, dm = 22, 0
+        draw = str(t.get("companion_diary_time", "22:00") or "22:00")
+        if ":" in draw:
+            try:
+                dh, dm = int(draw.split(":")[0]), int(draw.split(":")[1])
+            except (ValueError, IndexError):
+                dh, dm = 22, 0
+        self.diary_time.setTime(QTime(max(0, min(23, dh)), max(0, min(59, dm))))
+        self._refresh_emotion_status()
+
     def _collect(self) -> dict[str, Any]:
         return {
             "companion_image_provider": ("comfyui" if self.mode_local.isChecked()
@@ -1827,6 +1938,12 @@ class CompanionSettingsDialog(QDialog):
             "companion_whisper_model_path": self.whisper_path.text().strip(),
             "companion_whisper_device": self.whisper_device.currentData() or "cpu",
             "companion_whisper_compute": self.whisper_compute.currentData() or "float32",
+            # ---- 情绪 & 日记 ----
+            "companion_emotion_enabled": bool(self.emotion_enabled.isChecked()),
+            "companion_emotion_inject_tone": bool(self.emotion_inject_tone.isChecked()),
+            "companion_diary_enabled": bool(self.diary_enabled.isChecked()),
+            "companion_diary_time": self.diary_time.time().toString("HH:mm"),
+            "companion_diary_catch_up": bool(self.diary_catch_up.isChecked()),
         }
 
     def _on_save(self) -> None:
@@ -1841,6 +1958,10 @@ class CompanionSettingsDialog(QDialog):
                 self.image_key.clear()
                 self.image_key.setPlaceholderText("已保存（留空则不修改）")
             library.ensure_dirs(self.store)
+            try:
+                runtime.reload_emotion_diary()
+            except Exception:  # noqa: BLE001
+                pass
             self.accept()
         except Exception as exc:  # noqa: BLE001
             QMessageBox.warning(self, "保存失败", str(exc))

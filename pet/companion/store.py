@@ -115,6 +115,12 @@ DEFAULTS: dict[str, Any] = {
     "companion_whisper_device": "cpu",          # cpu | cuda
     "companion_whisper_compute": "int8",        # 保留兼容（Qwen 用 float32/float16）
     "companion_whisper_beam": 2,               # 保留兼容（Qwen 不用 beam）
+    # ---- 情绪 & 日记 ----
+    "companion_emotion_enabled": True,          # 情绪引擎总开关
+    "companion_emotion_inject_tone": True,      # 是否把情绪语气注入对话（只调语气，不动事实）
+    "companion_diary_enabled": True,            # 每日日记总开关
+    "companion_diary_time": "22:00",            # 每天写日记的时间
+    "companion_diary_catch_up": True,           # 启动时补写错过的日记
 }
 
 
